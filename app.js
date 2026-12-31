@@ -1243,6 +1243,27 @@ async function toggleNotifications() {
     "Notifications activées";
 }
 
+async function refreshNotificationStatus() {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return;
+  const { data, error } = await supabase
+    .from("settings")
+    .select("notifications_enabled")
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (error) {
+    console.error("Lecture des réglages de notification échouée.", error);
+    return;
+  }
+  if (!data?.notifications_enabled) return;
+  document.querySelector("#notification-status").textContent =
+    "Les notifications sont activées.";
+  document.querySelector("#notification-toggle").textContent =
+    "Notifications activées";
+}
+
 async function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return;
   try {
@@ -1283,3 +1304,4 @@ showPageFromHash();
 initializeAuth();
 loadCourses();
 registerServiceWorker();
+refreshNotificationStatus();
