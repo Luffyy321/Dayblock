@@ -117,11 +117,7 @@ module.exports = async function handler(request, response) {
     request.headers["x-cron-secret"] ||
     request.headers.authorization?.replace(/^Bearer /, "");
   if (!process.env.CRON_SECRET || secret !== process.env.CRON_SECRET) {
-    return response.status(401).json({
-      error: "Secret cron invalide",
-      receivedLength: typeof secret === "string" ? secret.length : 0,
-      configuredLength: process.env.CRON_SECRET?.length || 0,
-    });
+    return response.status(401).json({ error: "Secret cron invalide" });
   }
   if (
     !process.env.SUPABASE_URL ||
@@ -145,12 +141,16 @@ module.exports = async function handler(request, response) {
     const now = new Date();
     const paris = parisDateAndTime(now);
     const { date } = paris;
-    const [blocks, subscriptions, completions, logs, settings] = await Promise.all([
+    const [blocks, subscriptions, completions, logs, settings, exceptions] = await Promise.all([
       rest("blocks?select=*"),
       rest("push_subscriptions?select=*"),
       rest(`completions?select=block_id,date,status&date=eq.${date}`),
       rest(`notification_log?select=block_id,date&date=eq.${date}`),
       rest("settings?select=user_id,notifications_enabled"),
+      rest("exceptions?select=block_id,date,deleted,block_data").catch((error) => {
+        console.error("Lecture des exceptions impossible.", error);
+        return [];
+      }),
     ]);
     const enabledUsers = new Set(
       settings.filter((setting) => setting.notifications_enabled).map((setting) => setting.user_id),
@@ -204,7 +204,16 @@ module.exports = async function handler(request, response) {
     }
 
     const taskCandidates = [];
-    for (const block of blocks) {
+    for (const original of blocks) {
+      // Les modifications « uniquement ce jour » s'appliquent aussi aux notifications.
+      const exception = exceptions.find(
+        (item) => item.block_id === original.id && item.date === date,
+      );
+      if (exception?.deleted) continue;
+      const override = exception?.block_data;
+      const block = override
+        ? { ...original, title: override.title, type: override.type, start_time: override.start }
+        : original;
       if (
         block.type !== "task" ||
         !enabledUsers.has(block.user_id) ||

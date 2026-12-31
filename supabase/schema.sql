@@ -90,6 +90,7 @@ grant select, insert, update, delete on public.push_subscriptions to service_rol
 grant select, insert, update, delete on public.notification_log to service_role;
 grant select, insert, update, delete on public.settings to service_role;
 grant select, insert, update, delete on public.blocks to service_role;
+grant select on public.exceptions to service_role;
 grant select, insert, update, delete on public.completions to service_role;
 
 drop policy if exists "Users can read their blocks" on public.blocks;

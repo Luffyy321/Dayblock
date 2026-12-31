@@ -5,6 +5,7 @@ import {
   VAPID_PUBLIC_KEY,
 } from "./supabase-config.js";
 import { GAMIFICATION } from "./gamification-config.js";
+import { addOperations, applyOperations, diffPlanning } from "./sync.js";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const STORAGE_KEY = "dayblock-planning-v1";
@@ -19,12 +20,15 @@ const form = document.querySelector("#block-form");
 const formError = document.querySelector("#form-error");
 
 let planning = loadPlanning();
-let courses = [];
+let courses = JSON.parse(localStorage.getItem("dayblock-courses") || "[]");
 let weekStart = startOfWeek(todayInParis());
 let longPressTimer;
 let longPressBlockId;
 let isLongPressMove = false;
-const OFFLINE_COMPLETION_KEY = "dayblock-offline-completions";
+const OUTBOX_KEY = "dayblock-outbox-v1";
+const BACKUP_KEY = "dayblock-planning-backup";
+let savedPlanning = structuredClone(planning);
+let syncChain = Promise.resolve();
 
 function loadPlanning() {
   try {
@@ -58,28 +62,24 @@ function normalizePlanning(value) {
 
 function savePlanning() {
   planning = normalizePlanning(planning);
+  const operations = diffPlanning(savedPlanning, planning);
+  savedPlanning = structuredClone(planning);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
-  syncPlanningToSupabase();
+  if (!operations.length) return;
+  writeOutbox(addOperations(readOutbox(), operations));
+  synchronize();
 }
 
-async function syncOfflineCompletions() {
-  let queued = [];
+function readOutbox() {
   try {
-    queued = JSON.parse(localStorage.getItem(OFFLINE_COMPLETION_KEY) || "[]");
+    return JSON.parse(localStorage.getItem(OUTBOX_KEY)) || [];
   } catch {
-    queued = [];
+    return [];
   }
-  if (!queued.length) return;
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return;
+}
 
-  const { error } = await supabase
-    .from("completions")
-    .upsert(queued.map((completion) => ({ ...completionToRow(completion), user_id: user.id })),
-      { onConflict: "id" });
-  if (!error) localStorage.removeItem(OFFLINE_COMPLETION_KEY);
+function writeOutbox(queue) {
+  localStorage.setItem(OUTBOX_KEY, JSON.stringify(queue));
 }
 
 function blockToRow(block) {
@@ -105,8 +105,8 @@ function rowToBlock(row) {
     id: row.id,
     title: row.title,
     type: row.type,
-    start: row.start_time,
-    end: row.end_time,
+    start: row.start_time.slice(0, 5),
+    end: row.end_time.slice(0, 5),
     category: row.category,
     color: row.color,
     icon: row.icon,
@@ -162,134 +162,82 @@ function rowToCompletion(row) {
   };
 }
 
-async function syncPlanningToSupabase() {
+// Les synchronisations passent une par une, jamais en parallèle.
+function synchronize() {
+  syncChain = syncChain.then(runSync).catch((error) => {
+    console.error("Synchronisation échouée.", error);
+    setSyncStatus("Erreur", error.message);
+  });
+  return syncChain;
+}
+
+async function sendOperation(op, userId) {
+  if (op.type === "delete") {
+    return supabase.from(op.table).delete().match(op.match);
+  }
+  const toRow = { blocks: blockToRow, exceptions: exceptionToRow, completions: completionToRow }[op.table];
+  return supabase
+    .from(op.table)
+    .upsert({ ...toRow(op.item), user_id: userId }, { onConflict: op.table === "blocks" ? "id" : "block_id,date" });
+}
+
+async function runSync() {
   const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session) {
     setSyncStatus("Local");
     return;
   }
   if (!navigator.onLine) {
-    queueOfflineCompletions();
     setSyncStatus("En attente");
     return;
   }
-
   setSyncStatus("Synchronisation...");
-  const blockRows = planning.blocks.map((block) => ({
-    ...blockToRow(block),
-    user_id: user.id,
-  }));
-  const exceptionRows = planning.exceptions.map((exception) => ({
-    ...exceptionToRow(exception),
-    user_id: user.id,
-  }));
-  const exceptionIds = new Set();
-  const exceptionRowsByKey = exceptionRows.filter((exception) => {
-    const key = `${exception.block_id}:${exception.date}`;
-    if (exceptionIds.has(key)) return false;
-    exceptionIds.add(key);
-    return true;
-  });
-  const completionRows = planning.completions.map((completion) => ({
-    ...completionToRow(completion),
-    user_id: user.id,
-  }));
 
-  const results = await Promise.all([
-    blockRows.length
-      ? supabase.from("blocks").upsert(blockRows, { onConflict: "id" })
-      : Promise.resolve({ error: null }),
-    exceptionRowsByKey.length
-      ? supabase
-          .from("exceptions")
-          .upsert(exceptionRowsByKey, { onConflict: "block_id,date" })
-      : Promise.resolve({ error: null }),
-    completionRows.length
-      ? supabase.from("completions").upsert(completionRows, { onConflict: "id" })
-      : Promise.resolve({ error: null }),
-  ]);
-  if (results.some((result) => result.error)) {
-    console.error("Synchronisation Supabase échouée.", results);
-    const error = results.find((result) => result.error)?.error;
-    setSyncStatus("Erreur", error?.message);
-    return;
+  // 1. Envoyer les changements locaux.
+  let failure = null;
+  for (const op of readOutbox()) {
+    const { error } = await sendOperation(op, session.user.id);
+    if (error) {
+      failure = error;
+      continue;
+    }
+    // Ne retirer que la version envoyée : une modification plus récente reste en attente.
+    writeOutbox(readOutbox().filter((item) => item.stamp !== op.stamp));
   }
-  setSyncStatus("Synchronisé");
-}
 
-function queueOfflineCompletions() {
-  const queued = planning.completions.filter(
-    (completion) => completion.updatedAt,
+  // 2. Récupérer l'état du serveur.
+  const results = await Promise.all(
+    ["blocks", "exceptions", "completions"].map((table) =>
+      supabase.from(table).select("*").eq("user_id", session.user.id),
+    ),
   );
-  localStorage.setItem(OFFLINE_COMPLETION_KEY, JSON.stringify(queued));
-}
+  const readError = results.find((result) => result.error)?.error;
+  if (readError) throw readError;
+  const [blocks, exceptions, completions] = results;
 
-async function loadPlanningFromSupabase() {
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    setSyncStatus("Local");
-    return;
+  if (!localStorage.getItem(BACKUP_KEY)) {
+    localStorage.setItem(BACKUP_KEY, JSON.stringify(planning));
   }
-
-  setSyncStatus("Synchronisation...");
-  const [blockResult, exceptionResult, completionResult] = await Promise.all([
-    supabase.from("blocks").select("*").eq("user_id", user.id),
-    supabase.from("exceptions").select("*").eq("user_id", user.id),
-    supabase.from("completions").select("*").eq("user_id", user.id),
-  ]);
-  if (blockResult.error || exceptionResult.error || completionResult.error) {
-    const error =
-      blockResult.error || exceptionResult.error || completionResult.error;
-    console.error("Chargement Supabase échoué.", error);
-    setSyncStatus("Erreur", error.message);
-    return;
-  }
-
-  const remoteBlocks = blockResult.data.map(rowToBlock);
-  const remoteExceptions = exceptionResult.data.map(rowToException);
-  const remoteCompletions = completionResult.data.map(rowToCompletion);
-  const mergedBlocks = mergeByUpdatedAt(planning.blocks, remoteBlocks, "id");
-  const mergedExceptions = mergeByUpdatedAt(planning.exceptions, remoteExceptions, "id");
-  const mergedCompletions = mergeByUpdatedAt(
-    planning.completions,
-    remoteCompletions,
-    "id",
+  planning = normalizePlanning(
+    applyOperations(
+      {
+        blocks: blocks.data.map(rowToBlock),
+        exceptions: exceptions.data.map(rowToException),
+        completions: completions.data.map(rowToCompletion),
+      },
+      readOutbox(),
+    ),
   );
-
-  const remoteBlockIds = new Set(remoteBlocks.map((block) => block.id));
-  const remoteExceptionIds = new Set(remoteExceptions.map((exception) => exception.id));
-  const remoteCompletionIds = new Set(remoteCompletions.map((completion) => completion.id));
-
-  planning = {
-    blocks: remoteBlockIds.size
-      ? mergedBlocks.filter((block) => remoteBlockIds.has(block.id))
-      : planning.blocks.filter((block) => !block.updatedAt),
-    exceptions: remoteExceptionIds.size
-      ? mergedExceptions.filter((exception) => remoteExceptionIds.has(exception.id))
-      : planning.exceptions.filter((exception) => !exception.updatedAt),
-    completions: remoteCompletionIds.size
-      ? mergedCompletions.filter((completion) => remoteCompletionIds.has(completion.id))
-      : planning.completions.filter((completion) => !completion.updatedAt),
-  };
+  savedPlanning = structuredClone(planning);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
-  await syncPlanningToSupabase();
   renderWeek();
   renderToday();
-}
+  renderProgression();
 
-function mergeByUpdatedAt(localItems, remoteItems, key) {
-  const merged = new Map();
-  [...localItems, ...remoteItems].forEach((item) => {
-    const current = merged.get(item[key]);
-    if (!current || new Date(item.updatedAt || 0) > new Date(current.updatedAt || 0)) {
-      merged.set(item[key], item);
-    }
-  });
-  return [...merged.values()];
+  if (failure) setSyncStatus("Erreur", failure.message);
+  else setSyncStatus("Synchronisé");
 }
 
 function setSyncStatus(text, detail = "") {
@@ -307,18 +255,7 @@ async function synchronizeNow() {
     document.querySelector("#auth-dialog").showModal();
     return;
   }
-  setSyncStatus("Synchronisation...");
-  await loadPlanningFromSupabase();
-}
-
-async function deleteRemoteBlock(blockId) {
-  const { error } = await supabase.from("blocks").delete().eq("id", blockId);
-  if (error) console.error("Suppression distante échouée.", error);
-}
-
-async function deleteRemoteException(exceptionId) {
-  const { error } = await supabase.from("exceptions").delete().eq("id", exceptionId);
-  if (error) console.error("Suppression d'exception distante échouée.", error);
+  await synchronize();
 }
 
 function todayInParis() {
@@ -404,6 +341,7 @@ async function loadCourses(forceRefresh = false) {
       throw new Error(data.error || `HTTP ${response.status}`);
     }
     courses = data.courses || [];
+    localStorage.setItem("dayblock-courses", JSON.stringify(courses));
   } catch (error) {
     console.error("Chargement des cours échoué.", error);
   }
@@ -498,7 +436,8 @@ function renderWeek() {
     dayColumn.addEventListener("drop", (event) => {
       event.preventDefault();
       dayColumn.classList.remove("drag-over");
-      moveBlock(event.dataTransfer.getData("text/plain"), date);
+      const [blockId, sourceDate] = event.dataTransfer.getData("text/plain").split("|");
+      moveBlock(blockId, sourceDate, date);
     });
 
     const heading = document.createElement("header");
@@ -544,8 +483,10 @@ function createBlockElement(block, date) {
   }
 
   if (block.type === "task") {
-    markPassed(block, date);
-    const completion = getCompletion(block.id, date);
+    let completion = getCompletion(block.id, date);
+    if (completion.status === "todo" && isPassed(block, date)) {
+      completion = { ...completion, status: "passed" };
+    }
     const actions = document.createElement("div");
     actions.className = "task-actions";
     const status = document.createElement("span");
@@ -566,7 +507,7 @@ function createBlockElement(block, date) {
       if (completion.status === "todo") openValidation(block, date);
       else cancelCompletion(block.id, date);
     });
-    actions.append(validateButton);
+    if (completion.status !== "passed") actions.append(validateButton);
 
     const reportButton = document.createElement("button");
     reportButton.type = "button";
@@ -576,7 +517,7 @@ function createBlockElement(block, date) {
     element.append(actions);
   }
   element.addEventListener("dragstart", (event) => {
-    event.dataTransfer.setData("text/plain", block.id);
+    event.dataTransfer.setData("text/plain", `${block.id}|${date}`);
   });
   element.addEventListener("pointerdown", (event) => {
     if (event.pointerType === "mouse") return;
@@ -599,7 +540,7 @@ function createBlockElement(block, date) {
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".day-column");
     element.classList.remove("long-press");
     document.querySelectorAll(".drag-over").forEach((item) => item.classList.remove("drag-over"));
-    if (target) moveBlock(longPressBlockId, target.dataset.date);
+    if (target) moveBlock(longPressBlockId, date, target.dataset.date);
   });
   element.addEventListener("pointercancel", () => {
     window.clearTimeout(longPressTimer);
@@ -608,31 +549,11 @@ function createBlockElement(block, date) {
   return element;
 }
 
-function markPassed(block, date) {
-  const existing = planning.completions.find(
-    (completion) => completion.blockId === block.id && completion.date === date,
-  );
-  const now = new Date();
+function isPassed(block, date) {
   const deadline = parseDate(addDays(date, 1));
   const [hour, minute] = block.end.split(":").map(Number);
   deadline.setHours(hour, minute, 59, 999);
-  if (now <= deadline) return;
-  if (existing) {
-    if (existing.status !== "todo") return;
-    existing.status = "passed";
-    existing.xp = 0;
-    existing.updatedAt = new Date().toISOString();
-  } else {
-    planning.completions.push({
-      id: crypto.randomUUID(),
-      blockId: block.id,
-      date,
-      status: "passed",
-      xp: 0,
-      updatedAt: new Date().toISOString(),
-    });
-  }
-  savePlanning();
+  return new Date() > deadline;
 }
 
 function getCompletion(blockId, date) {
@@ -764,6 +685,7 @@ function calculateStreak() {
       streak += 1;
       continue;
     }
+    if (offset === 0) continue;
     if (!jokerUsed && isInCurrentWeek(date)) {
       jokerUsed = true;
       continue;
@@ -921,8 +843,7 @@ function openEditor(block = null, date = null) {
   }
 
   difficultyField.hidden = typeSelect.value !== "task";
-  document.querySelector("#single-date-field").hidden =
-    form.querySelector('[name="repeatType"]:checked').value !== "date";
+  updateRepeatVisibility();
   editor.showModal();
 }
 
@@ -1088,15 +1009,8 @@ function deleteBlock() {
       updatedAt: new Date().toISOString(),
     });
   } else {
-    const removedExceptions = planning.exceptions.filter(
-      (item) => item.blockId === blockId,
-    );
     planning.blocks = planning.blocks.filter((block) => block.id !== blockId);
     planning.exceptions = planning.exceptions.filter((item) => item.blockId !== blockId);
-    deleteRemoteBlock(blockId);
-    removedExceptions
-      .filter((exception) => exception.id)
-      .forEach((exception) => deleteRemoteException(exception.id));
   }
   savePlanning();
   closeEditor();
@@ -1116,18 +1030,21 @@ function duplicateBlock() {
   renderToday();
 }
 
-function moveBlock(blockId, targetDate) {
+function moveBlock(blockId, sourceDate, targetDate) {
   const block = planning.blocks.find((item) => item.id === blockId);
-  if (!block) return;
+  if (!block || sourceDate === targetDate) return;
 
   if (block.repeatType === "date") {
     block.date = targetDate;
   } else {
-    block.days = [parseDate(targetDate).getDay()];
+    const sourceDay = parseDate(sourceDate).getDay();
+    const targetDay = parseDate(targetDate).getDay();
+    block.days = [...new Set([...block.days.filter((day) => day !== sourceDay), targetDay])];
+    planning.exceptions = planning.exceptions.filter(
+      (item) => item.blockId !== blockId || parseDate(item.date).getDay() !== sourceDay,
+    );
   }
   block.updatedAt = new Date().toISOString();
-
-  planning.exceptions = planning.exceptions.filter((item) => item.blockId !== blockId);
   savePlanning();
   renderWeek();
   renderToday();
@@ -1173,17 +1090,21 @@ async function initializeAuth() {
   } = await supabase.auth.getSession();
   if (session) {
     document.querySelector("#account-button").textContent = "Se déconnecter";
-    await loadPlanningFromSupabase();
+    await synchronize();
   } else {
     setSyncStatus("Local");
   }
 
-  supabase.auth.onAuthStateChange(async (event, nextSession) => {
+  supabase.auth.onAuthStateChange((event, nextSession) => {
     document.querySelector("#account-button").textContent = nextSession
       ? "Se déconnecter"
       : "Se connecter";
     if (event === "SIGNED_IN") {
-      await loadPlanningFromSupabase();
+      setTimeout(() => {
+        synchronize();
+        loadCourses();
+        refreshNotificationStatus();
+      }, 0);
     } else if (event === "SIGNED_OUT") {
       setSyncStatus("Local");
     }
@@ -1308,7 +1229,10 @@ form.querySelectorAll('[name="repeatType"]').forEach((radio) => {
   radio.addEventListener("change", updateRepeatVisibility);
 });
 form.addEventListener("submit", submitBlock);
-window.addEventListener("online", syncOfflineCompletions);
+window.addEventListener("online", synchronize);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") synchronize();
+});
 showPageFromHash();
 initializeAuth();
 loadCourses();

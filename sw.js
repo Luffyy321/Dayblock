@@ -1,9 +1,10 @@
-const CACHE_NAME = "dayblock-shell-v1";
+const CACHE_NAME = "dayblock-shell-v2";
 const SHELL_FILES = [
   "/",
   "/index.html",
   "/styles.css",
   "/app.js",
+  "/sync.js",
   "/gamification-config.js",
   "/supabase-config.js",
   "/manifest.webmanifest",
@@ -25,20 +26,22 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET" || event.request.url.includes("/api/")) return;
+  const url = new URL(event.request.url);
+  // Seuls les fichiers de l'application sont mis en cache, jamais les données Supabase ni l'API.
+  const isAppFile = url.origin === self.location.origin && !url.pathname.startsWith("/api/");
+  const isLibrary = url.hostname === "esm.sh";
+  if (event.request.method !== "GET" || (!isAppFile && !isLibrary)) return;
+  // Réseau d'abord, cache seulement hors ligne.
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const network = fetch(event.request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || network;
-    }),
+    fetch(event.request)
+      .then((response) => {
+        if (response.ok) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request)),
   );
 });
 
