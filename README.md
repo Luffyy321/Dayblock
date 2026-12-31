@@ -1,0 +1,35 @@
+# Dayblock
+
+Application web personnelle pour organiser un emploi du temps gamifié.
+
+## Étape 1 — Base
+
+Cette étape contient uniquement :
+
+- la structure HTML ;
+- la navigation responsive ;
+- les écrans provisoires “Aujourd'hui”, “Semaine”, “Progression” et “Réglages” ;
+- le thème sombre initial ;
+- la préparation minimale du déploiement Vercel.
+
+Les données, Supabase, les cours, les notifications, le hors ligne et la PWA ne sont pas encore implémentés.
+
+## Tester localement
+
+Depuis ce dossier, lancer :
+
+```powershell
+python -m http.server 8000
+```
+
+Puis ouvrir <http://localhost:8000>.
+
+## Déployer sur Vercel
+
+1. Créer un dépôt GitHub vide pour ce projet.
+2. Ajouter ce dossier au dépôt et pousser la branche principale.
+3. Importer ce dépôt depuis le tableau de bord Vercel.
+4. Conserver les paramètres statiques sans commande de build.
+5. Déployer.
+
+Aucune variable d'environnement n'est nécessaire à cette étape.
