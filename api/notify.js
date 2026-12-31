@@ -134,8 +134,10 @@ module.exports = async function handler(request, response) {
       process.env.VAPID_PUBLIC_KEY,
       process.env.VAPID_PRIVATE_KEY,
     );
+    const requestUrl = new URL(request.url || "/", "https://dayblock.vercel.app");
     const testMode =
-      request.query?.test === "1" || request.headers["x-dayblock-test"] === "1";
+      requestUrl.searchParams.get("test") === "1" ||
+      request.headers["x-dayblock-test"] === "1";
     const now = new Date();
     const paris = parisDateAndTime(now);
     const { date } = paris;
