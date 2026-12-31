@@ -23,7 +23,7 @@ function loadPlanning() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (saved && Array.isArray(saved.blocks) && Array.isArray(saved.exceptions)) {
-      return saved;
+      return normalizePlanning(saved);
     }
   } catch (error) {
     console.error("Impossible de lire le planning local.", error);
@@ -32,7 +32,21 @@ function loadPlanning() {
   return { blocks: [], exceptions: [] };
 }
 
+function normalizePlanning(value) {
+  const blocks = value.blocks.map((block) => ({
+    ...block,
+    updatedAt: block.updatedAt || new Date().toISOString(),
+  }));
+  const exceptions = value.exceptions.map((exception) => ({
+    ...exception,
+    id: exception.id || crypto.randomUUID(),
+    updatedAt: exception.updatedAt || new Date().toISOString(),
+  }));
+  return { blocks, exceptions };
+}
+
 function savePlanning() {
+  planning = normalizePlanning(planning);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
   syncPlanningToSupabase();
 }
@@ -75,7 +89,7 @@ function rowToBlock(row) {
 
 function exceptionToRow(exception) {
   return {
-    id: exception.id,
+    id: exception.id || crypto.randomUUID(),
     block_id: exception.blockId,
     date: exception.date,
     deleted: Boolean(exception.deleted),
@@ -124,7 +138,8 @@ async function syncPlanningToSupabase() {
   ]);
   if (results.some((result) => result.error)) {
     console.error("Synchronisation Supabase échouée.", results);
-    setSyncStatus("Local");
+    const error = results.find((result) => result.error)?.error;
+    setSyncStatus("Erreur", error?.message);
     return;
   }
   setSyncStatus("Synchronisé");
@@ -134,7 +149,10 @@ async function loadPlanningFromSupabase() {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return;
+  if (!user) {
+    setSyncStatus("Local");
+    return;
+  }
 
   setSyncStatus("Synchronisation...");
   const [blockResult, exceptionResult] = await Promise.all([
@@ -143,7 +161,7 @@ async function loadPlanningFromSupabase() {
   ]);
   if (blockResult.error || exceptionResult.error) {
     console.error("Chargement Supabase échoué.", blockResult.error || exceptionResult.error);
-    setSyncStatus("Local");
+    setSyncStatus("Erreur", blockResult.error?.message || exceptionResult.error?.message);
     return;
   }
 
@@ -170,8 +188,23 @@ function mergeByUpdatedAt(localItems, remoteItems, key) {
   return [...merged.values()];
 }
 
-function setSyncStatus(text) {
-  document.querySelector("#sync-status").textContent = text;
+function setSyncStatus(text, detail = "") {
+  const status = document.querySelector("#sync-status");
+  status.textContent = text;
+  status.title = detail;
+}
+
+async function synchronizeNow() {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session) {
+    setSyncStatus("Connexion requise");
+    document.querySelector("#auth-dialog").showModal();
+    return;
+  }
+  setSyncStatus("Synchronisation...");
+  await loadPlanningFromSupabase();
 }
 
 async function deleteRemoteBlock(blockId) {
@@ -681,6 +714,7 @@ document.querySelector("#delete-block").addEventListener("click", deleteBlock);
 document.querySelector("#duplicate-block").addEventListener("click", duplicateBlock);
 document.querySelector("#block-type").addEventListener("change", setDifficultyVisibility);
 document.querySelector("#account-button").addEventListener("click", handleAccountButton);
+document.querySelector("#sync-button").addEventListener("click", synchronizeNow);
 document.querySelector("#close-auth").addEventListener("click", () =>
   document.querySelector("#auth-dialog").close(),
 );
