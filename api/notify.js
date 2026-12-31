@@ -46,9 +46,10 @@ function parisDateAndTime() {
 
 function matchingBlock(block, date, time) {
   if (block.type !== "task") return false;
-  if (block.repeat_type === "date") return block.date === date && block.start_time === time;
+  const startTime = String(block.start_time).slice(0, 5);
+  if (block.repeat_type === "date") return block.date === date && startTime === time;
   const day = new Date(`${date}T12:00:00`).getDay();
-  return block.days.includes(day) && block.start_time === time;
+  return block.days.includes(day) && startTime === time;
 }
 
 module.exports = async function handler(request, response) {
@@ -103,6 +104,10 @@ module.exports = async function handler(request, response) {
       ) continue;
       const key = `${block.id}:${date}`;
       if (completed.has(key) || alreadySent.has(key)) continue;
+      const hasSubscription = subscriptions.some(
+        (item) => item.user_id === block.user_id,
+      );
+      if (!hasSubscription) continue;
       for (const subscription of subscriptions.filter(
         (item) => item.user_id === block.user_id,
       )) {

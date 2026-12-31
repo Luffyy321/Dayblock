@@ -251,10 +251,20 @@ async function loadPlanningFromSupabase() {
     "id",
   );
 
+  const remoteBlockIds = new Set(remoteBlocks.map((block) => block.id));
+  const remoteExceptionIds = new Set(remoteExceptions.map((exception) => exception.id));
+  const remoteCompletionIds = new Set(remoteCompletions.map((completion) => completion.id));
+
   planning = {
-    blocks: mergedBlocks,
-    exceptions: mergedExceptions,
-    completions: mergedCompletions,
+    blocks: remoteBlockIds.size
+      ? mergedBlocks.filter((block) => remoteBlockIds.has(block.id))
+      : planning.blocks.filter((block) => !block.updatedAt),
+    exceptions: remoteExceptionIds.size
+      ? mergedExceptions.filter((exception) => remoteExceptionIds.has(exception.id))
+      : planning.exceptions.filter((exception) => !exception.updatedAt),
+    completions: remoteCompletionIds.size
+      ? mergedCompletions.filter((completion) => remoteCompletionIds.has(completion.id))
+      : planning.completions.filter((completion) => !completion.updatedAt),
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
   await syncPlanningToSupabase();
