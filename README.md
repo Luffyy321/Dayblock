@@ -47,6 +47,20 @@ Variables d'environnement Vercel à configurer :
 
 Exécuter à nouveau [supabase/schema.sql](./supabase/schema.sql) pour créer `courses_cache`.
 
+## Étape 5 — XP
+
+Cette étape ajoute :
+
+- les états À faire, Fait, Partiel et Passé ;
+- la validation des tâches dans leur fenêtre horaire ;
+- l'annulation d'une validation ;
+- le report vers un créneau libre ;
+- l'XP, les niveaux, la série et les statistiques par catégorie ;
+- une animation de validation ;
+- la table Supabase `completions`.
+
+Les valeurs XP sont centralisées dans [gamification-config.js](./gamification-config.js).
+
 ## Étape 3 — Synchronisation
 
 Cette étape ajoute :

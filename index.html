@@ -95,12 +95,26 @@
         </section>
 
         <section class="page" id="progression" data-title="Progression" hidden>
-          <article class="surface-card empty-state">
-            <div class="empty-icon" aria-hidden="true">★</div>
-            <h2>Votre progression</h2>
-            <p class="muted">
-              Niveau, série et statistiques seront ajoutés à l'étape 5.
-            </p>
+          <div class="progress-grid">
+            <article class="surface-card level-card">
+              <p class="card-label">Niveau</p>
+              <div class="level-value" id="level-value">1</div>
+              <div class="xp-bar" aria-label="Progression vers le niveau suivant">
+                <span id="xp-bar-fill"></span>
+              </div>
+              <p class="muted" id="xp-label">0 / 100 XP</p>
+              <div class="pixel-character" id="pixel-character" aria-label="Personnage pixel art">▦</div>
+            </article>
+            <article class="surface-card">
+              <p class="card-label">Série</p>
+              <h2 id="streak-value">0 jour</h2>
+              <p class="muted">Jours réussis consécutifs</p>
+              <p class="muted" id="joker-label">1 joker disponible cette semaine</p>
+            </article>
+          </div>
+          <article class="surface-card category-stats">
+            <p class="card-label">Statistiques par catégorie</p>
+            <div id="category-stats"></div>
           </article>
         </section>
 

@@ -35,12 +35,25 @@ create table if not exists public.courses_cache (
   fetched_at timestamptz not null default now()
 );
 
+create table if not exists public.completions (
+  id uuid primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  block_id uuid not null,
+  date date not null,
+  status text not null check (status in ('todo', 'done', 'partial', 'passed')),
+  xp integer not null default 0,
+  updated_at timestamptz not null default now(),
+  unique (block_id, date)
+);
+
 alter table public.courses_cache enable row level security;
+alter table public.completions enable row level security;
 
 grant select, insert, update, delete on public.courses_cache to service_role;
 
 grant select, insert, update, delete on public.blocks to authenticated;
 grant select, insert, update, delete on public.exceptions to authenticated;
+grant select, insert, update, delete on public.completions to authenticated;
 
 create policy "Users can read their blocks"
   on public.blocks for select
@@ -81,5 +94,26 @@ create policy "Users can update their exceptions"
 
 create policy "Users can delete their exceptions"
   on public.exceptions for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+create policy "Users can read their completions"
+  on public.completions for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+create policy "Users can insert their completions"
+  on public.completions for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+create policy "Users can update their completions"
+  on public.completions for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+create policy "Users can delete their completions"
+  on public.completions for delete
   to authenticated
   using (auth.uid() = user_id);

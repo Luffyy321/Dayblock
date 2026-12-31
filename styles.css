@@ -424,6 +424,121 @@ h3 {
   overflow-wrap: anywhere;
 }
 
+.task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.task-actions button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.task-status {
+  margin-right: auto;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.task-status.status-done {
+  background: rgba(66, 184, 131, 0.18);
+  color: #80ddb4;
+}
+
+.task-status.status-partial {
+  background: rgba(255, 190, 92, 0.18);
+  color: #f5c777;
+}
+
+.progress-grid {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.level-card {
+  text-align: center;
+}
+
+.level-value {
+  font-size: 4rem;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--accent);
+}
+
+.xp-bar {
+  height: 12px;
+  overflow: hidden;
+  margin: 18px 0 8px;
+  border-radius: 999px;
+  background: var(--background);
+}
+
+.xp-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 300ms ease;
+}
+
+.pixel-character {
+  width: 72px;
+  height: 72px;
+  display: grid;
+  place-items: center;
+  margin: 20px auto 0;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  color: var(--accent);
+  font-size: 2.5rem;
+  image-rendering: pixelated;
+}
+
+.pixel-character.celebrate {
+  animation: celebrate 600ms ease;
+}
+
+.category-stats {
+  display: grid;
+  gap: 10px;
+}
+
+.category-stat {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+@keyframes celebrate {
+  50% {
+    transform: translateY(-12px) rotate(-4deg);
+  }
+}
+
+@media (min-width: 700px) {
+  .progress-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .today-summary {
   display: grid;
   gap: 10px;

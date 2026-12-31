@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./supabase-config.js";
+import { GAMIFICATION } from "./gamification-config.js";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const STORAGE_KEY = "dayblock-planning-v1";
@@ -30,7 +31,7 @@ function loadPlanning() {
     console.error("Impossible de lire le planning local.", error);
   }
 
-  return { blocks: [], exceptions: [] };
+  return { blocks: [], exceptions: [], completions: [] };
 }
 
 function normalizePlanning(value) {
@@ -43,7 +44,11 @@ function normalizePlanning(value) {
     id: exception.id || crypto.randomUUID(),
     updatedAt: exception.updatedAt || new Date().toISOString(),
   }));
-  return { blocks, exceptions };
+  const completions = (value.completions || []).map((completion) => ({
+    ...completion,
+    updatedAt: completion.updatedAt || new Date().toISOString(),
+  }));
+  return { blocks, exceptions, completions };
 }
 
 function savePlanning() {
@@ -110,6 +115,28 @@ function rowToException(row) {
   };
 }
 
+function completionToRow(completion) {
+  return {
+    id: completion.id,
+    block_id: completion.blockId,
+    date: completion.date,
+    status: completion.status,
+    xp: completion.xp,
+    updated_at: completion.updatedAt,
+  };
+}
+
+function rowToCompletion(row) {
+  return {
+    id: row.id,
+    blockId: row.block_id,
+    date: row.date,
+    status: row.status,
+    xp: row.xp,
+    updatedAt: row.updated_at,
+  };
+}
+
 async function syncPlanningToSupabase() {
   const {
     data: { user },
@@ -128,6 +155,10 @@ async function syncPlanningToSupabase() {
     ...exceptionToRow(exception),
     user_id: user.id,
   }));
+  const completionRows = planning.completions.map((completion) => ({
+    ...completionToRow(completion),
+    user_id: user.id,
+  }));
 
   const results = await Promise.all([
     blockRows.length
@@ -135,6 +166,9 @@ async function syncPlanningToSupabase() {
       : Promise.resolve({ error: null }),
     exceptionRows.length
       ? supabase.from("exceptions").upsert(exceptionRows, { onConflict: "id" })
+      : Promise.resolve({ error: null }),
+    completionRows.length
+      ? supabase.from("completions").upsert(completionRows, { onConflict: "id" })
       : Promise.resolve({ error: null }),
   ]);
   if (results.some((result) => result.error)) {
@@ -156,22 +190,35 @@ async function loadPlanningFromSupabase() {
   }
 
   setSyncStatus("Synchronisation...");
-  const [blockResult, exceptionResult] = await Promise.all([
+  const [blockResult, exceptionResult, completionResult] = await Promise.all([
     supabase.from("blocks").select("*").eq("user_id", user.id),
     supabase.from("exceptions").select("*").eq("user_id", user.id),
+    supabase.from("completions").select("*").eq("user_id", user.id),
   ]);
-  if (blockResult.error || exceptionResult.error) {
-    console.error("Chargement Supabase échoué.", blockResult.error || exceptionResult.error);
-    setSyncStatus("Erreur", blockResult.error?.message || exceptionResult.error?.message);
+  if (blockResult.error || exceptionResult.error || completionResult.error) {
+    const error =
+      blockResult.error || exceptionResult.error || completionResult.error;
+    console.error("Chargement Supabase échoué.", error);
+    setSyncStatus("Erreur", error.message);
     return;
   }
 
   const remoteBlocks = blockResult.data.map(rowToBlock);
   const remoteExceptions = exceptionResult.data.map(rowToException);
+  const remoteCompletions = completionResult.data.map(rowToCompletion);
   const mergedBlocks = mergeByUpdatedAt(planning.blocks, remoteBlocks, "id");
   const mergedExceptions = mergeByUpdatedAt(planning.exceptions, remoteExceptions, "id");
+  const mergedCompletions = mergeByUpdatedAt(
+    planning.completions,
+    remoteCompletions,
+    "id",
+  );
 
-  planning = { blocks: mergedBlocks, exceptions: mergedExceptions };
+  planning = {
+    blocks: mergedBlocks,
+    exceptions: mergedExceptions,
+    completions: mergedCompletions,
+  };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
   await syncPlanningToSupabase();
   renderWeek();
@@ -280,6 +327,7 @@ function showPage(pageId) {
 
   if (selectedPage === "semaine") renderWeek();
   if (selectedPage === "aujourd-hui") renderToday();
+  if (selectedPage === "progression") renderProgression();
 }
 
 async function loadCourses(forceRefresh = false) {
@@ -434,7 +482,42 @@ function createBlockElement(block, date) {
     element.draggable = false;
     element.classList.add("readonly-block");
   } else {
-    element.addEventListener("click", () => openEditor(block, date));
+    element.addEventListener("click", (event) => {
+      if (!event.target.closest("button")) openEditor(block, date);
+    });
+  }
+
+  if (block.type === "task") {
+    markPassed(block, date);
+    const completion = getCompletion(block.id, date);
+    const actions = document.createElement("div");
+    actions.className = "task-actions";
+    const status = document.createElement("span");
+    status.className = `task-status status-${completion.status}`;
+    status.textContent = completion.status === "todo"
+      ? "À faire"
+      : completion.status === "done"
+        ? "Fait"
+        : completion.status === "partial"
+          ? "Partiel"
+          : "Passé";
+    actions.append(status);
+
+    const validateButton = document.createElement("button");
+    validateButton.type = "button";
+    validateButton.textContent = completion.status === "todo" ? "Valider" : "Annuler";
+    validateButton.addEventListener("click", () => {
+      if (completion.status === "todo") openValidation(block, date);
+      else cancelCompletion(block.id, date);
+    });
+    actions.append(validateButton);
+
+    const reportButton = document.createElement("button");
+    reportButton.type = "button";
+    reportButton.textContent = "Reporter";
+    reportButton.addEventListener("click", () => reportTask(block, date));
+    actions.append(reportButton);
+    element.append(actions);
   }
   element.addEventListener("dragstart", (event) => {
     event.dataTransfer.setData("text/plain", block.id);
@@ -467,6 +550,239 @@ function createBlockElement(block, date) {
     element.classList.remove("long-press");
   });
   return element;
+}
+
+function markPassed(block, date) {
+  const existing = planning.completions.find(
+    (completion) => completion.blockId === block.id && completion.date === date,
+  );
+  const now = new Date();
+  const deadline = parseDate(addDays(date, 1));
+  const [hour, minute] = block.end.split(":").map(Number);
+  deadline.setHours(hour, minute, 59, 999);
+  if (now <= deadline) return;
+  if (existing) {
+    if (existing.status !== "todo") return;
+    existing.status = "passed";
+    existing.xp = 0;
+    existing.updatedAt = new Date().toISOString();
+  } else {
+    planning.completions.push({
+      id: crypto.randomUUID(),
+      blockId: block.id,
+      date,
+      status: "passed",
+      xp: 0,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+  savePlanning();
+}
+
+function getCompletion(blockId, date) {
+  return planning.completions.find(
+    (completion) => completion.blockId === blockId && completion.date === date,
+  ) || {
+    id: `${blockId}-${date}`,
+    blockId,
+    date,
+    status: "todo",
+    xp: 0,
+  };
+}
+
+function openValidation(block, date) {
+  if (!canValidateTask(block, date)) {
+    window.alert("Cette tâche ne peut être validée qu'à partir de son heure de début jusqu'à la fin du lendemain.");
+    return;
+  }
+  const choice = window.prompt(
+    "Choisissez « fait » ou « partiel ».",
+    "fait",
+  );
+  if (!choice) return;
+  const normalized = choice.trim().toLowerCase();
+  if (normalized !== "fait" && normalized !== "partiel") {
+    window.alert("Choix invalide : saisissez fait ou partiel.");
+    return;
+  }
+  setCompletion(block, date, normalized === "fait" ? "done" : "partial");
+}
+
+function canValidateTask(block, date) {
+  const now = new Date();
+  const start = parseDate(date);
+  const [startHour, startMinute] = block.start.split(":").map(Number);
+  start.setHours(startHour, startMinute, 0, 0);
+  const end = addDays(date, 1);
+  const nextDay = parseDate(end);
+  const [endHour, endMinute] = block.end.split(":").map(Number);
+  nextDay.setHours(endHour, endMinute, 59, 999);
+  return now >= start && now <= nextDay;
+}
+
+function setCompletion(block, date, status) {
+  const previous = getCompletion(block.id, date);
+  const difficulty = block.difficulty || "easy";
+  const baseXp = GAMIFICATION.xpByDifficulty[difficulty] || GAMIFICATION.xpByDifficulty.easy;
+  const xp = status === "partial" ? Math.round(baseXp * GAMIFICATION.partialMultiplier) : baseXp;
+  const completion = {
+    id: planning.completions.some((item) => item.id === previous.id)
+      ? previous.id
+      : crypto.randomUUID(),
+    blockId: block.id,
+    date,
+    status,
+    xp,
+    updatedAt: new Date().toISOString(),
+  };
+  planning.completions = planning.completions.filter(
+    (item) => !(item.blockId === block.id && item.date === date),
+  );
+  planning.completions.push(completion);
+  savePlanning();
+  renderWeek();
+  renderToday();
+  renderProgression();
+  animateValidation();
+}
+
+function renderProgression() {
+  const completions = planning.completions.filter((completion) => completion.xp > 0);
+  const totalXp = completions.reduce((sum, completion) => sum + completion.xp, 0);
+  let level = 1;
+  let xpForLevel = 0;
+  while (totalXp >= xpForLevel + level * GAMIFICATION.levelXpMultiplier) {
+    xpForLevel += level * GAMIFICATION.levelXpMultiplier;
+    level += 1;
+  }
+  const xpInLevel = totalXp - xpForLevel;
+  const xpNeeded = level * GAMIFICATION.levelXpMultiplier;
+
+  document.querySelector("#level-value").textContent = String(level);
+  document.querySelector("#xp-label").textContent =
+    `${xpInLevel} / ${xpNeeded} XP`;
+  document.querySelector("#xp-bar-fill").style.width =
+    `${Math.min(100, (xpInLevel / xpNeeded) * 100)}%`;
+  document.querySelector("#pixel-character").textContent =
+    level >= 20 ? "◆" : level >= 10 ? "■" : level >= 5 ? "▣" : "▦";
+
+  const statsByCategory = completions.reduce((stats, completion) => {
+    const block = planning.blocks.find((item) => item.id === completion.blockId);
+    if (!block) return stats;
+    stats[block.category] = (stats[block.category] || 0) + completion.xp;
+    return stats;
+  }, {});
+  const categoryContainer = document.querySelector("#category-stats");
+  categoryContainer.replaceChildren();
+  Object.entries(statsByCategory).forEach(([category, xp]) => {
+    const row = document.createElement("div");
+    row.className = "category-stat";
+    row.innerHTML = `<strong>${escapeHtml(category)}</strong><span>${xp} XP</span>`;
+    categoryContainer.append(row);
+  });
+  if (!Object.keys(statsByCategory).length) {
+    categoryContainer.innerHTML = '<p class="muted">Aucune statistique pour le moment.</p>';
+  }
+
+  document.querySelector("#streak-value").textContent =
+    `${calculateStreak()} jour${calculateStreak() > 1 ? "s" : ""}`;
+  document.querySelector("#joker-label").textContent =
+    "1 joker disponible cette semaine";
+}
+
+function calculateStreak() {
+  let streak = 0;
+  let jokerUsed = false;
+  for (let offset = 0; offset < 366; offset += 1) {
+    const date = addDays(todayInParis(), -offset);
+    const tasks = getBlocksForDate(date).filter((block) => block.type === "task");
+    if (!tasks.length) continue;
+
+    const successful = tasks.reduce((score, block) => {
+      const status = getCompletion(block.id, date).status;
+      return score + (status === "done" ? 1 : status === "partial" ? 0.5 : 0);
+    }, 0);
+    const succeeded = successful / tasks.length >= GAMIFICATION.successfulDayMinimum;
+    if (succeeded) {
+      streak += 1;
+      continue;
+    }
+    if (!jokerUsed && isInCurrentWeek(date)) {
+      jokerUsed = true;
+      continue;
+    }
+    break;
+  }
+  return streak;
+}
+
+function isInCurrentWeek(date) {
+  const currentWeek = startOfWeek(todayInParis());
+  return date >= currentWeek && date <= addDays(currentWeek, 6);
+}
+
+function cancelCompletion(blockId, date) {
+  const previous = getCompletion(blockId, date);
+  planning.completions = planning.completions.filter(
+    (item) => !(item.blockId === blockId && item.date === date),
+  );
+  planning.completions.push({
+    ...previous,
+    status: "todo",
+    xp: 0,
+    updatedAt: new Date().toISOString(),
+  });
+  savePlanning();
+  renderWeek();
+  renderToday();
+  renderProgression();
+}
+
+function animateValidation() {
+  const character = document.querySelector("#pixel-character");
+  character.classList.remove("celebrate");
+  requestAnimationFrame(() => character.classList.add("celebrate"));
+}
+
+function reportTask(block, date) {
+  const nextDate = findNextTaskDate(block, date);
+  if (!nextDate) {
+    window.alert("Aucun créneau libre trouvé pour reporter cette tâche.");
+    return;
+  }
+  const nextSlot = findNextFreeSlot(block, nextDate);
+  if (!nextSlot) {
+    window.alert("Aucun créneau libre trouvé pour reporter cette tâche.");
+    return;
+  }
+  const [start, end] = nextSlot.split("–");
+  const moved = {
+    ...block,
+    id: crypto.randomUUID(),
+    start,
+    end,
+    repeatType: "date",
+    date: nextDate,
+    days: [],
+    updatedAt: new Date().toISOString(),
+  };
+  planning.blocks.push(moved);
+  savePlanning();
+  renderWeek();
+  renderToday();
+  window.alert(`Tâche reportée le ${formatDate(nextDate, { dateStyle: "full" })} à ${start}.`);
+}
+
+function findNextTaskDate(block, date) {
+  for (let offset = 0; offset < 8; offset += 1) {
+    const candidate = addDays(date, offset);
+    const conflicts = getBlocksForDate(candidate).filter(
+      (item) => item.id !== block.id && item.start < block.end && item.end > block.start,
+    );
+    if (!conflicts.length) return candidate;
+  }
+  return null;
 }
 
 function renderToday() {
