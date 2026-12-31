@@ -28,6 +28,20 @@ Cette étape ajoute :
 
 Les données ne sont pas encore synchronisées avec Supabase.
 
+## Étape 3 — Synchronisation
+
+Cette étape ajoute :
+
+- la connexion par e-mail et mot de passe ;
+- la synchronisation des blocs et exceptions avec Supabase ;
+- les règles RLS limitant les données au compte connecté ;
+- le stockage local conservé comme copie de secours ;
+- un indicateur de synchronisation.
+
+Avant le déploiement, exécuter [supabase/schema.sql](./supabase/schema.sql) dans l'éditeur SQL Supabase.
+Créer ensuite uniquement le compte `clemv490@gmail.com` dans Authentication.
+Désactiver les inscriptions publiques dans Supabase.
+
 ## Tester localement
 
 Depuis ce dossier, lancer :

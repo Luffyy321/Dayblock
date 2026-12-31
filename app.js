@@ -1,3 +1,7 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./supabase-config.js";
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const STORAGE_KEY = "dayblock-planning-v1";
 const validPages = ["aujourd-hui", "semaine", "progression", "reglages"];
 const pages = document.querySelectorAll(".page");
@@ -30,6 +34,154 @@ function loadPlanning() {
 
 function savePlanning() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
+  syncPlanningToSupabase();
+}
+
+function blockToRow(block) {
+  return {
+    id: block.id,
+    title: block.title,
+    type: block.type,
+    start_time: block.start,
+    end_time: block.end,
+    category: block.category,
+    color: block.color,
+    icon: block.icon,
+    difficulty: block.difficulty || null,
+    repeat_type: block.repeatType,
+    days: block.days || [],
+    date: block.repeatType === "date" ? block.date : null,
+    updated_at: block.updatedAt || new Date().toISOString(),
+  };
+}
+
+function rowToBlock(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    type: row.type,
+    start: row.start_time,
+    end: row.end_time,
+    category: row.category,
+    color: row.color,
+    icon: row.icon,
+    difficulty: row.difficulty || "",
+    repeatType: row.repeat_type,
+    days: row.days || [],
+    date: row.date || "",
+    updatedAt: row.updated_at,
+  };
+}
+
+function exceptionToRow(exception) {
+  return {
+    id: exception.id,
+    block_id: exception.blockId,
+    date: exception.date,
+    deleted: Boolean(exception.deleted),
+    block_data: exception.deleted ? null : exception.block,
+    updated_at: exception.updatedAt || new Date().toISOString(),
+  };
+}
+
+function rowToException(row) {
+  return {
+    id: row.id,
+    blockId: row.block_id,
+    date: row.date,
+    deleted: row.deleted,
+    block: row.block_data || undefined,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function syncPlanningToSupabase() {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    setSyncStatus("Local");
+    return;
+  }
+
+  setSyncStatus("Synchronisation...");
+  const blockRows = planning.blocks.map((block) => ({
+    ...blockToRow(block),
+    user_id: user.id,
+  }));
+  const exceptionRows = planning.exceptions.map((exception) => ({
+    ...exceptionToRow(exception),
+    user_id: user.id,
+  }));
+
+  const results = await Promise.all([
+    blockRows.length
+      ? supabase.from("blocks").upsert(blockRows, { onConflict: "id" })
+      : Promise.resolve({ error: null }),
+    exceptionRows.length
+      ? supabase.from("exceptions").upsert(exceptionRows, { onConflict: "id" })
+      : Promise.resolve({ error: null }),
+  ]);
+  if (results.some((result) => result.error)) {
+    console.error("Synchronisation Supabase échouée.", results);
+    setSyncStatus("Local");
+    return;
+  }
+  setSyncStatus("Synchronisé");
+}
+
+async function loadPlanningFromSupabase() {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return;
+
+  setSyncStatus("Synchronisation...");
+  const [blockResult, exceptionResult] = await Promise.all([
+    supabase.from("blocks").select("*").eq("user_id", user.id),
+    supabase.from("exceptions").select("*").eq("user_id", user.id),
+  ]);
+  if (blockResult.error || exceptionResult.error) {
+    console.error("Chargement Supabase échoué.", blockResult.error || exceptionResult.error);
+    setSyncStatus("Local");
+    return;
+  }
+
+  const remoteBlocks = blockResult.data.map(rowToBlock);
+  const remoteExceptions = exceptionResult.data.map(rowToException);
+  const mergedBlocks = mergeByUpdatedAt(planning.blocks, remoteBlocks, "id");
+  const mergedExceptions = mergeByUpdatedAt(planning.exceptions, remoteExceptions, "id");
+
+  planning = { blocks: mergedBlocks, exceptions: mergedExceptions };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
+  await syncPlanningToSupabase();
+  renderWeek();
+  renderToday();
+}
+
+function mergeByUpdatedAt(localItems, remoteItems, key) {
+  const merged = new Map();
+  [...localItems, ...remoteItems].forEach((item) => {
+    const current = merged.get(item[key]);
+    if (!current || new Date(item.updatedAt || 0) > new Date(current.updatedAt || 0)) {
+      merged.set(item[key], item);
+    }
+  });
+  return [...merged.values()];
+}
+
+function setSyncStatus(text) {
+  document.querySelector("#sync-status").textContent = text;
+}
+
+async function deleteRemoteBlock(blockId) {
+  const { error } = await supabase.from("blocks").delete().eq("id", blockId);
+  if (error) console.error("Suppression distante échouée.", error);
+}
+
+async function deleteRemoteException(exceptionId) {
+  const { error } = await supabase.from("exceptions").delete().eq("id", exceptionId);
+  if (error) console.error("Suppression d'exception distante échouée.", error);
 }
 
 function todayInParis() {
@@ -357,6 +509,7 @@ function submitBlock(event) {
     repeatType,
     days,
     date: repeatType === "date" ? data.get("date") : "",
+    updatedAt: new Date().toISOString(),
   };
 
   if (exceptionDate && document.querySelector("#exception-only").checked && blockId) {
@@ -364,8 +517,10 @@ function submitBlock(event) {
       (item) => !(item.blockId === blockId && item.date === exceptionDate),
     );
     planning.exceptions.push({
+      id: crypto.randomUUID(),
       blockId,
       date: exceptionDate,
+      updatedAt: new Date().toISOString(),
       block: {
         title: block.title,
         type: block.type,
@@ -395,13 +550,29 @@ function deleteBlock() {
   if (!blockId) return;
 
   if (exceptionDate && document.querySelector("#exception-only").checked) {
+    const removedException = planning.exceptions.find(
+      (item) => item.blockId === blockId && item.date === exceptionDate,
+    );
     planning.exceptions = planning.exceptions.filter(
       (item) => !(item.blockId === blockId && item.date === exceptionDate),
     );
-    planning.exceptions.push({ blockId, date: exceptionDate, deleted: true });
+    planning.exceptions.push({
+      id: removedException?.id || crypto.randomUUID(),
+      blockId,
+      date: exceptionDate,
+      deleted: true,
+      updatedAt: new Date().toISOString(),
+    });
   } else {
+    const removedExceptions = planning.exceptions.filter(
+      (item) => item.blockId === blockId,
+    );
     planning.blocks = planning.blocks.filter((block) => block.id !== blockId);
     planning.exceptions = planning.exceptions.filter((item) => item.blockId !== blockId);
+    deleteRemoteBlock(blockId);
+    removedExceptions
+      .filter((exception) => exception.id)
+      .forEach((exception) => deleteRemoteException(exception.id));
   }
   savePlanning();
   closeEditor();
@@ -414,6 +585,7 @@ function duplicateBlock() {
   const block = planning.blocks.find((item) => item.id === blockId);
   if (!block) return;
   planning.blocks.push({ ...block, id: crypto.randomUUID() });
+  planning.blocks[planning.blocks.length - 1].updatedAt = new Date().toISOString();
   savePlanning();
   closeEditor();
   renderWeek();
@@ -429,6 +601,7 @@ function moveBlock(blockId, targetDate) {
   } else {
     block.days = [parseDate(targetDate).getDay()];
   }
+  block.updatedAt = new Date().toISOString();
 
   planning.exceptions = planning.exceptions.filter((item) => item.blockId !== blockId);
   savePlanning();
@@ -440,6 +613,57 @@ function escapeHtml(value) {
   const element = document.createElement("div");
   element.textContent = value ?? "";
   return element.innerHTML;
+}
+
+async function handleAuthSubmit(event) {
+  event.preventDefault();
+  const authError = document.querySelector("#auth-error");
+  authError.textContent = "";
+  const email = document.querySelector("#auth-email").value;
+  const password = document.querySelector("#auth-password").value;
+  const { error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) {
+    authError.textContent = "Connexion impossible. Vérifiez l'e-mail et le mot de passe.";
+    return;
+  }
+  document.querySelector("#auth-dialog").close();
+}
+
+async function handleAccountButton() {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (session) {
+    await supabase.auth.signOut();
+    setSyncStatus("Local");
+    document.querySelector("#account-button").textContent = "Se connecter";
+    return;
+  }
+  document.querySelector("#auth-email").value = "clemv490@gmail.com";
+  document.querySelector("#auth-dialog").showModal();
+}
+
+async function initializeAuth() {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (session) {
+    document.querySelector("#account-button").textContent = "Se déconnecter";
+    await loadPlanningFromSupabase();
+  } else {
+    setSyncStatus("Local");
+  }
+
+  supabase.auth.onAuthStateChange(async (event, nextSession) => {
+    document.querySelector("#account-button").textContent = nextSession
+      ? "Se déconnecter"
+      : "Se connecter";
+    if (event === "SIGNED_IN") {
+      await loadPlanningFromSupabase();
+    } else if (event === "SIGNED_OUT") {
+      setSyncStatus("Local");
+    }
+  });
 }
 
 window.addEventListener("hashchange", showPageFromHash);
@@ -456,8 +680,14 @@ document.querySelector("#close-editor").addEventListener("click", closeEditor);
 document.querySelector("#delete-block").addEventListener("click", deleteBlock);
 document.querySelector("#duplicate-block").addEventListener("click", duplicateBlock);
 document.querySelector("#block-type").addEventListener("change", setDifficultyVisibility);
+document.querySelector("#account-button").addEventListener("click", handleAccountButton);
+document.querySelector("#close-auth").addEventListener("click", () =>
+  document.querySelector("#auth-dialog").close(),
+);
+document.querySelector("#auth-form").addEventListener("submit", handleAuthSubmit);
 form.querySelectorAll('[name="repeatType"]').forEach((radio) => {
   radio.addEventListener("change", updateRepeatVisibility);
 });
 form.addEventListener("submit", submitBlock);
 showPageFromHash();
+initializeAuth();

@@ -50,7 +50,10 @@
             <p class="eyebrow">Dayblock</p>
             <h1 id="page-title">Aujourd'hui</h1>
           </div>
-          <span class="status-pill">Étape 2</span>
+          <div class="header-actions">
+            <span class="status-pill" id="sync-status">Local</span>
+            <button class="secondary-button" id="account-button" type="button">Se connecter</button>
+          </div>
         </header>
 
         <section class="page is-active" id="aujourd-hui" data-title="Aujourd'hui">
@@ -127,6 +130,29 @@
         </a>
       </nav>
     </div>
+
+    <dialog class="auth-dialog" id="auth-dialog">
+      <form id="auth-form">
+        <div class="editor-header">
+          <div>
+            <p class="eyebrow">Compte Dayblock</p>
+            <h2>Se connecter</h2>
+          </div>
+          <button class="icon-button" id="close-auth" type="button" aria-label="Fermer">×</button>
+        </div>
+        <p class="muted">Connexion obligatoire pour synchroniser les données.</p>
+        <label>
+          Adresse e-mail
+          <input id="auth-email" name="email" type="email" autocomplete="username" required />
+        </label>
+        <label>
+          Mot de passe
+          <input id="auth-password" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <p class="form-error" id="auth-error" role="alert"></p>
+        <button class="primary-button" type="submit">Se connecter</button>
+      </form>
+    </dialog>
 
     <dialog class="block-editor" id="block-editor">
       <form id="block-form">
