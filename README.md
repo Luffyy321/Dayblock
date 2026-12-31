@@ -14,6 +14,20 @@ Cette étape contient uniquement :
 
 Les données, Supabase, les cours, les notifications, le hors ligne et la PWA ne sont pas encore implémentés.
 
+## Étape 2 — Planning
+
+Cette étape ajoute :
+
+- la création, modification, duplication et suppression de blocs ;
+- les répétitions par semaine type ou par date unique ;
+- les exceptions pouvant modifier ou supprimer un bloc pour un jour précis ;
+- une grille hebdomadaire responsive ;
+- le déplacement par glisser-déposer sur PC et appui long sur mobile ;
+- le stockage local dans le navigateur ;
+- l'affichage des blocs du jour.
+
+Les données ne sont pas encore synchronisées avec Supabase.
+
 ## Tester localement
 
 Depuis ce dossier, lancer :

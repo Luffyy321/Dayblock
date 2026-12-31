@@ -50,7 +50,7 @@
             <p class="eyebrow">Dayblock</p>
             <h1 id="page-title">Aujourd'hui</h1>
           </div>
-          <span class="status-pill">Étape 1</span>
+          <span class="status-pill">Étape 2</span>
         </header>
 
         <section class="page is-active" id="aujourd-hui" data-title="Aujourd'hui">
@@ -58,35 +58,33 @@
             <p class="eyebrow">Votre journée commence ici</p>
             <h2>Qu'est-ce que je fais maintenant ?</h2>
             <p class="muted">
-              Le planning quotidien apparaîtra ici aux étapes suivantes.
+              Votre planning du jour est enregistré sur cet appareil.
             </p>
-            <div class="placeholder-block" aria-hidden="true">
-              <span></span>
-              <span></span>
-              <span></span>
-            </div>
+            <div id="today-summary" class="today-summary"></div>
           </div>
 
           <div class="card-grid">
             <article class="surface-card">
               <p class="card-label">Bloc en cours</p>
-              <h3>Aucun bloc pour le moment</h3>
+              <h3 id="current-block">Aucun bloc pour le moment</h3>
             </article>
             <article class="surface-card">
               <p class="card-label">Bloc suivant</p>
-              <h3>À venir</h3>
+              <h3 id="next-block">À venir</h3>
             </article>
           </div>
         </section>
 
         <section class="page" id="semaine" data-title="Semaine" hidden>
-          <article class="surface-card empty-state">
-            <div class="empty-icon" aria-hidden="true">▦</div>
-            <h2>Votre semaine</h2>
-            <p class="muted">
-              La grille de planning sera ajoutée à l'étape 2.
-            </p>
-          </article>
+          <div class="planning-toolbar">
+            <div class="week-navigation">
+              <button class="icon-button" id="previous-week" type="button" aria-label="Semaine précédente">‹</button>
+              <strong id="week-label"></strong>
+              <button class="icon-button" id="next-week" type="button" aria-label="Semaine suivante">›</button>
+            </div>
+            <button class="primary-button" id="add-block" type="button">Ajouter un bloc</button>
+          </div>
+          <div class="week-grid" id="week-grid"></div>
         </section>
 
         <section class="page" id="progression" data-title="Progression" hidden>
@@ -129,6 +127,109 @@
         </a>
       </nav>
     </div>
+
+    <dialog class="block-editor" id="block-editor">
+      <form id="block-form">
+        <div class="editor-header">
+          <div>
+            <p class="eyebrow">Planning</p>
+            <h2 id="editor-title">Ajouter un bloc</h2>
+          </div>
+          <button class="icon-button" id="close-editor" type="button" aria-label="Fermer">×</button>
+        </div>
+
+        <input id="block-id" name="id" type="hidden" />
+        <input id="exception-date" name="exceptionDate" type="hidden" />
+
+        <label>
+          Titre
+          <input id="block-title" name="title" type="text" maxlength="80" required />
+        </label>
+
+        <div class="form-row">
+          <label>
+            Type
+            <select id="block-type" name="type" required>
+              <option value="task">Tâche</option>
+              <option value="moment">Moment</option>
+            </select>
+          </label>
+          <label>
+            Catégorie
+            <input id="block-category" name="category" type="text" maxlength="40" required />
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label>
+            Début
+            <input id="block-start" name="start" type="time" required />
+          </label>
+          <label>
+            Fin
+            <input id="block-end" name="end" type="time" required />
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label>
+            Couleur
+            <input id="block-color" name="color" type="color" value="#6c63ff" required />
+          </label>
+          <label>
+            Icône
+            <input id="block-icon" name="icon" type="text" maxlength="4" required />
+          </label>
+        </div>
+
+        <label id="difficulty-field">
+          Difficulté
+          <select id="block-difficulty" name="difficulty">
+            <option value="">Choisir</option>
+            <option value="easy">Facile</option>
+            <option value="medium">Moyenne</option>
+            <option value="hard">Difficile</option>
+          </select>
+        </label>
+
+        <fieldset id="repeat-field">
+          <legend>Répétition</legend>
+          <label class="radio-label">
+            <input type="radio" name="repeatType" value="weekly" checked />
+            Semaine type
+          </label>
+          <label class="radio-label">
+            <input type="radio" name="repeatType" value="date" />
+            Date unique
+          </label>
+          <div class="weekday-picker" id="weekday-picker">
+            <label><input type="checkbox" value="1" />Lun</label>
+            <label><input type="checkbox" value="2" />Mar</label>
+            <label><input type="checkbox" value="3" />Mer</label>
+            <label><input type="checkbox" value="4" />Jeu</label>
+            <label><input type="checkbox" value="5" />Ven</label>
+            <label><input type="checkbox" value="6" />Sam</label>
+            <label><input type="checkbox" value="0" />Dim</label>
+          </div>
+          <label id="single-date-field" hidden>
+            Date
+            <input id="block-date" name="date" type="date" />
+          </label>
+        </fieldset>
+
+        <label class="radio-label" id="exception-option" hidden>
+          <input id="exception-only" type="checkbox" />
+          Modifier uniquement ce jour
+        </label>
+
+        <p class="form-error" id="form-error" role="alert"></p>
+        <div class="editor-actions">
+          <button class="danger-button" id="delete-block" type="button" hidden>Supprimer</button>
+          <button class="secondary-button" id="duplicate-block" type="button" hidden>Dupliquer</button>
+          <button class="primary-button" type="submit">Enregistrer</button>
+        </div>
+      </form>
+    </dialog>
 
     <script type="module" src="./app.js"></script>
   </body>
