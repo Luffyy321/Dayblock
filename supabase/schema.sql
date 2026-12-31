@@ -87,6 +87,25 @@ grant select, insert, update, delete on public.completions to authenticated;
 grant select, insert, update, delete on public.push_subscriptions to authenticated;
 grant select, insert, update, delete on public.settings to authenticated;
 
+drop policy if exists "Users can read their blocks" on public.blocks;
+drop policy if exists "Users can insert their blocks" on public.blocks;
+drop policy if exists "Users can update their blocks" on public.blocks;
+drop policy if exists "Users can delete their blocks" on public.blocks;
+drop policy if exists "Users can read their exceptions" on public.exceptions;
+drop policy if exists "Users can insert their exceptions" on public.exceptions;
+drop policy if exists "Users can update their exceptions" on public.exceptions;
+drop policy if exists "Users can delete their exceptions" on public.exceptions;
+drop policy if exists "Users can read their completions" on public.completions;
+drop policy if exists "Users can insert their completions" on public.completions;
+drop policy if exists "Users can update their completions" on public.completions;
+drop policy if exists "Users can delete their completions" on public.completions;
+drop policy if exists "Users can read their push subscriptions" on public.push_subscriptions;
+drop policy if exists "Users can insert their push subscriptions" on public.push_subscriptions;
+drop policy if exists "Users can delete their push subscriptions" on public.push_subscriptions;
+drop policy if exists "Users can read their settings" on public.settings;
+drop policy if exists "Users can insert their settings" on public.settings;
+drop policy if exists "Users can update their settings" on public.settings;
+
 create policy "Users can read their blocks"
   on public.blocks for select
   to authenticated
