@@ -69,7 +69,7 @@ Cette étape ajoute :
 - un service worker pour consulter le planning hors ligne ;
 - la file locale des validations hors ligne ;
 - les notifications Web Push au début des tâches ;
-- un cron Vercel toutes les minutes ;
+- un cron Supabase toutes les minutes ;
 - une seule notification par tâche et par jour.
 
 Variables d'environnement Vercel à ajouter :
@@ -80,6 +80,28 @@ Variables d'environnement Vercel à ajouter :
 
 Exécuter à nouveau [supabase/schema.sql](./supabase/schema.sql) pour créer `push_subscriptions`,
 `notification_log` et `settings`.
+
+Pour planifier les notifications toutes les minutes dans Supabase :
+
+1. Activer l'extension `pg_cron` dans Supabase.
+2. Activer l'extension `pg_net`.
+3. Exécuter dans SQL Editor, en remplaçant l'URL Vercel et le secret :
+
+```sql
+select cron.schedule(
+  'dayblock-notify-every-minute',
+  '* * * * *',
+  $$
+  select net.http_get(
+    url := 'https://VOTRE-PROJET.vercel.app/api/notify',
+    headers := jsonb_build_object(
+      'Authorization',
+      'Bearer VOTRE_CRON_SECRET'
+    )
+  );
+  $$
+);
+```
 
 ## Étape 3 — Synchronisation
 
