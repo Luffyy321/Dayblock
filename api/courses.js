@@ -72,6 +72,9 @@ function parseIcal(ical) {
 async function verifySession(request) {
   const authorization = request.headers.authorization;
   if (!authorization?.startsWith("Bearer ")) return null;
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_ANON_KEY) {
+    throw new Error("Configuration Supabase manquante");
+  }
   const response = await fetch(`${process.env.SUPABASE_URL}/auth/v1/user`, {
     headers: {
       apikey: process.env.SUPABASE_ANON_KEY,
@@ -83,6 +86,9 @@ async function verifySession(request) {
 }
 
 async function getCache() {
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    throw new Error("Configuration du cache Supabase manquante");
+  }
   const response = await fetch(
     `${process.env.SUPABASE_URL}/rest/v1/courses_cache?id=eq.${CACHE_ID}&select=payload,fetched_at`,
     {
@@ -92,13 +98,16 @@ async function getCache() {
       },
     },
   );
-  if (!response.ok) return null;
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`Lecture du cache Supabase échouée: ${detail}`);
+  }
   const rows = await response.json();
   return rows[0] || null;
 }
 
 async function saveCache(courses) {
-  await fetch(`${process.env.SUPABASE_URL}/rest/v1/courses_cache`, {
+  const response = await fetch(`${process.env.SUPABASE_URL}/rest/v1/courses_cache`, {
     method: "POST",
     headers: {
       apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -112,12 +121,30 @@ async function saveCache(courses) {
       fetched_at: new Date().toISOString(),
     }),
   });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`Écriture du cache Supabase échouée: ${detail}`);
+  }
 }
 
 module.exports = async function handler(request, response) {
   if (request.method !== "GET") {
     return response.status(405).json({ error: "Méthode non autorisée" });
   }
+  const missingEnvironment = [
+    ["SUPABASE_URL", process.env.SUPABASE_URL],
+    ["SUPABASE_ANON_KEY", process.env.SUPABASE_ANON_KEY],
+    ["SUPABASE_SERVICE_ROLE_KEY", process.env.SUPABASE_SERVICE_ROLE_KEY],
+    ["ICAL_URL", process.env.ICAL_URL],
+  ].filter(([, value]) => !value);
+  if (missingEnvironment.length) {
+    console.error("Variables d'environnement manquantes.", missingEnvironment.map(([name]) => name));
+    return response.status(500).json({
+      error: "Configuration serveur incomplète",
+      missing: missingEnvironment.map(([name]) => name),
+    });
+  }
+
   const user = await verifySession(request);
   if (!user) {
     return response.status(401).json({ error: "Session requise" });
@@ -136,6 +163,7 @@ module.exports = async function handler(request, response) {
   }
 
   try {
+    if (!process.env.ICAL_URL) throw new Error("ICAL_URL manquante");
     const icalResponse = await fetch(process.env.ICAL_URL);
     if (!icalResponse.ok) throw new Error(`iCal HTTP ${icalResponse.status}`);
     const courses = parseIcal(await icalResponse.text());

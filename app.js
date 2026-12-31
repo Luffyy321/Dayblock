@@ -295,8 +295,10 @@ async function loadCourses(forceRefresh = false) {
     const response = await fetch(`/api/courses${forceRefresh ? "?refresh=1" : ""}`, {
       headers: { Authorization: `Bearer ${session.access_token}` },
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error || `HTTP ${response.status}`);
+    }
     courses = data.courses || [];
   } catch (error) {
     console.error("Chargement des cours échoué.", error);
