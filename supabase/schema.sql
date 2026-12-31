@@ -46,14 +46,43 @@ create table if not exists public.completions (
   unique (block_id, date)
 );
 
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.notification_log (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  block_id uuid not null,
+  date date not null,
+  sent_at timestamptz not null default now(),
+  unique (block_id, date)
+);
+
+create table if not exists public.settings (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  notifications_enabled boolean not null default false,
+  updated_at timestamptz not null default now()
+);
+
 alter table public.courses_cache enable row level security;
 alter table public.completions enable row level security;
+alter table public.push_subscriptions enable row level security;
+alter table public.notification_log enable row level security;
+alter table public.settings enable row level security;
 
 grant select, insert, update, delete on public.courses_cache to service_role;
 
 grant select, insert, update, delete on public.blocks to authenticated;
 grant select, insert, update, delete on public.exceptions to authenticated;
 grant select, insert, update, delete on public.completions to authenticated;
+grant select, insert, update, delete on public.push_subscriptions to authenticated;
+grant select, insert, update, delete on public.settings to authenticated;
 
 create policy "Users can read their blocks"
   on public.blocks for select
@@ -117,3 +146,34 @@ create policy "Users can delete their completions"
   on public.completions for delete
   to authenticated
   using (auth.uid() = user_id);
+
+create policy "Users can read their push subscriptions"
+  on public.push_subscriptions for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+create policy "Users can insert their push subscriptions"
+  on public.push_subscriptions for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+create policy "Users can delete their push subscriptions"
+  on public.push_subscriptions for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+create policy "Users can read their settings"
+  on public.settings for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+create policy "Users can insert their settings"
+  on public.settings for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+create policy "Users can update their settings"
+  on public.settings for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);

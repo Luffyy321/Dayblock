@@ -10,6 +10,7 @@
     <meta name="theme-color" content="#17171c" />
     <title>Dayblock</title>
     <link rel="icon" href="./assets/icons/dayblock.svg" type="image/svg+xml" />
+    <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -119,12 +120,13 @@
         </section>
 
         <section class="page" id="reglages" data-title="Réglages" hidden>
-          <article class="surface-card empty-state">
-            <div class="empty-icon" aria-hidden="true">⚙</div>
-            <h2>Réglages</h2>
-            <p class="muted">
-              Les réglages seront ajoutés aux étapes suivantes.
-            </p>
+          <article class="surface-card">
+            <p class="card-label">Notifications</p>
+            <h2>Rappels Web Push</h2>
+            <p class="muted" id="notification-status">Les notifications ne sont pas activées.</p>
+            <button class="primary-button" id="notification-toggle" type="button">
+              Activer les notifications
+            </button>
           </article>
         </section>
       </main>

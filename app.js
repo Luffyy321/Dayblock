@@ -1,5 +1,9 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./supabase-config.js";
+import {
+  SUPABASE_ANON_KEY,
+  SUPABASE_URL,
+  VAPID_PUBLIC_KEY,
+} from "./supabase-config.js";
 import { GAMIFICATION } from "./gamification-config.js";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -20,6 +24,7 @@ let weekStart = startOfWeek(todayInParis());
 let longPressTimer;
 let longPressBlockId;
 let isLongPressMove = false;
+const OFFLINE_COMPLETION_KEY = "dayblock-offline-completions";
 
 function loadPlanning() {
   try {
@@ -55,6 +60,26 @@ function savePlanning() {
   planning = normalizePlanning(planning);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
   syncPlanningToSupabase();
+}
+
+async function syncOfflineCompletions() {
+  let queued = [];
+  try {
+    queued = JSON.parse(localStorage.getItem(OFFLINE_COMPLETION_KEY) || "[]");
+  } catch {
+    queued = [];
+  }
+  if (!queued.length) return;
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return;
+
+  const { error } = await supabase
+    .from("completions")
+    .upsert(queued.map((completion) => ({ ...completionToRow(completion), user_id: user.id })),
+      { onConflict: "id" });
+  if (!error) localStorage.removeItem(OFFLINE_COMPLETION_KEY);
 }
 
 function blockToRow(block) {
@@ -145,6 +170,11 @@ async function syncPlanningToSupabase() {
     setSyncStatus("Local");
     return;
   }
+  if (!navigator.onLine) {
+    queueOfflineCompletions();
+    setSyncStatus("En attente");
+    return;
+  }
 
   setSyncStatus("Synchronisation...");
   const blockRows = planning.blocks.map((block) => ({
@@ -178,6 +208,13 @@ async function syncPlanningToSupabase() {
     return;
   }
   setSyncStatus("Synchronisé");
+}
+
+function queueOfflineCompletions() {
+  const queued = planning.completions.filter(
+    (completion) => completion.updatedAt,
+  );
+  localStorage.setItem(OFFLINE_COMPLETION_KEY, JSON.stringify(queued));
 }
 
 async function loadPlanningFromSupabase() {
@@ -1134,6 +1171,77 @@ async function initializeAuth() {
   });
 }
 
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  return Uint8Array.from([...raw].map((character) => character.charCodeAt(0)));
+}
+
+async function toggleNotifications() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    window.alert("Les notifications Web Push ne sont pas disponibles sur cet appareil.");
+    return;
+  }
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    document.querySelector("#auth-dialog").showModal();
+    return;
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") {
+    window.alert("Autorisation de notification refusée.");
+    return;
+  }
+
+  const registration = await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+    });
+  }
+  const subscriptionJson = subscription.toJSON();
+  const { error } = await supabase.from("push_subscriptions").upsert(
+    {
+      user_id: user.id,
+      endpoint: subscription.endpoint,
+      p256dh: subscriptionJson.keys.p256dh,
+      auth: subscriptionJson.keys.auth,
+    },
+    { onConflict: "endpoint" },
+  );
+  if (error) {
+    console.error("Abonnement Web Push échoué.", error);
+    window.alert("Impossible d'enregistrer l'abonnement.");
+    return;
+  }
+  await supabase.from("settings").upsert(
+    {
+      user_id: user.id,
+      notifications_enabled: true,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "user_id" },
+  );
+  document.querySelector("#notification-status").textContent =
+    "Les notifications sont activées.";
+  document.querySelector("#notification-toggle").textContent =
+    "Notifications activées";
+}
+
+async function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    await navigator.serviceWorker.register("/sw.js");
+  } catch (error) {
+    console.error("Enregistrement du service worker échoué.", error);
+  }
+}
+
 window.addEventListener("hashchange", showPageFromHash);
 document.querySelector("#previous-week").addEventListener("click", () => {
   weekStart = addDays(weekStart, -7);
@@ -1155,10 +1263,13 @@ document.querySelector("#close-auth").addEventListener("click", () =>
   document.querySelector("#auth-dialog").close(),
 );
 document.querySelector("#auth-form").addEventListener("submit", handleAuthSubmit);
+document.querySelector("#notification-toggle").addEventListener("click", toggleNotifications);
 form.querySelectorAll('[name="repeatType"]').forEach((radio) => {
   radio.addEventListener("change", updateRepeatVisibility);
 });
 form.addEventListener("submit", submitBlock);
+window.addEventListener("online", syncOfflineCompletions);
 showPageFromHash();
 initializeAuth();
 loadCourses();
+registerServiceWorker();

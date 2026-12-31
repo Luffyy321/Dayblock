@@ -61,6 +61,26 @@ Cette étape ajoute :
 
 Les valeurs XP sont centralisées dans [gamification-config.js](./gamification-config.js).
 
+## Étape 6 — PWA et notifications
+
+Cette étape ajoute :
+
+- le manifeste et les icônes PWA ;
+- un service worker pour consulter le planning hors ligne ;
+- la file locale des validations hors ligne ;
+- les notifications Web Push au début des tâches ;
+- un cron Vercel toutes les minutes ;
+- une seule notification par tâche et par jour.
+
+Variables d'environnement Vercel à ajouter :
+
+- `VAPID_PUBLIC_KEY` ;
+- `VAPID_PRIVATE_KEY` ;
+- `CRON_SECRET`.
+
+Exécuter à nouveau [supabase/schema.sql](./supabase/schema.sql) pour créer `push_subscriptions`,
+`notification_log` et `settings`.
+
 ## Étape 3 — Synchronisation
 
 Cette étape ajoute :
