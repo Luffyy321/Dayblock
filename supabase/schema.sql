@@ -29,6 +29,9 @@ create table if not exists public.exceptions (
 alter table public.blocks enable row level security;
 alter table public.exceptions enable row level security;
 
+grant select, insert, update, delete on public.blocks to authenticated;
+grant select, insert, update, delete on public.exceptions to authenticated;
+
 create policy "Users can read their blocks"
   on public.blocks for select
   to authenticated
