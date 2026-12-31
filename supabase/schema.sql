@@ -37,6 +37,8 @@ create table if not exists public.courses_cache (
 
 alter table public.courses_cache enable row level security;
 
+grant select, insert, update, delete on public.courses_cache to service_role;
+
 grant select, insert, update, delete on public.blocks to authenticated;
 grant select, insert, update, delete on public.exceptions to authenticated;
 
