@@ -117,7 +117,11 @@ module.exports = async function handler(request, response) {
     request.headers["x-cron-secret"] ||
     request.headers.authorization?.replace(/^Bearer /, "");
   if (!process.env.CRON_SECRET || secret !== process.env.CRON_SECRET) {
-    return response.status(401).json({ error: "Secret cron invalide" });
+    return response.status(401).json({
+      error: "Secret cron invalide",
+      receivedLength: typeof secret === "string" ? secret.length : 0,
+      configuredLength: process.env.CRON_SECRET?.length || 0,
+    });
   }
   if (
     !process.env.SUPABASE_URL ||
