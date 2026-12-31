@@ -56,7 +56,9 @@ module.exports = async function handler(request, response) {
   if (request.method !== "GET") {
     return response.status(405).json({ error: "Méthode non autorisée" });
   }
-  const secret = request.headers.authorization?.replace(/^Bearer /, "");
+  const secret =
+    request.headers["x-cron-secret"] ||
+    request.headers.authorization?.replace(/^Bearer /, "");
   if (!process.env.CRON_SECRET || secret !== process.env.CRON_SECRET) {
     return response.status(401).json({ error: "Secret cron invalide" });
   }
