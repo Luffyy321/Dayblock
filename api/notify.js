@@ -146,8 +146,18 @@ module.exports = async function handler(request, response) {
         );
       }
     }
-    await Promise.allSettled(sends);
-    return response.status(200).json({ sent: sends.length });
+    const sendResults = await Promise.allSettled(sends);
+    const failures = sendResults
+      .filter((result) => result.status === "rejected")
+      .map((result) => String(result.reason?.message || result.reason));
+    if (failures.length) {
+      console.error("Échecs Web Push.", failures);
+    }
+    return response.status(200).json({
+      sent: sendResults.filter((result) => result.status === "fulfilled").length,
+      failed: failures,
+      candidates: sends.length,
+    });
   } catch (error) {
     console.error("Notification cron échouée.", error);
     return response.status(500).json({ error: "Envoi des notifications échoué" });

@@ -86,6 +86,11 @@ grant select, insert, update, delete on public.exceptions to authenticated;
 grant select, insert, update, delete on public.completions to authenticated;
 grant select, insert, update, delete on public.push_subscriptions to authenticated;
 grant select, insert, update, delete on public.settings to authenticated;
+grant select, insert, update, delete on public.push_subscriptions to service_role;
+grant select, insert, update, delete on public.notification_log to service_role;
+grant select, insert, update, delete on public.settings to service_role;
+grant select, insert, update, delete on public.blocks to service_role;
+grant select, insert, update, delete on public.completions to service_role;
 
 drop policy if exists "Users can read their blocks" on public.blocks;
 drop policy if exists "Users can insert their blocks" on public.blocks;
