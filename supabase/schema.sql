@@ -26,6 +26,9 @@ create table if not exists public.exceptions (
   unique (block_id, date)
 );
 
+create index if not exists exceptions_block_date_idx
+  on public.exceptions (block_id, date);
+
 alter table public.blocks enable row level security;
 alter table public.exceptions enable row level security;
 

@@ -185,6 +185,13 @@ async function syncPlanningToSupabase() {
     ...exceptionToRow(exception),
     user_id: user.id,
   }));
+  const exceptionIds = new Set();
+  const exceptionRowsByKey = exceptionRows.filter((exception) => {
+    const key = `${exception.block_id}:${exception.date}`;
+    if (exceptionIds.has(key)) return false;
+    exceptionIds.add(key);
+    return true;
+  });
   const completionRows = planning.completions.map((completion) => ({
     ...completionToRow(completion),
     user_id: user.id,
@@ -194,8 +201,10 @@ async function syncPlanningToSupabase() {
     blockRows.length
       ? supabase.from("blocks").upsert(blockRows, { onConflict: "id" })
       : Promise.resolve({ error: null }),
-    exceptionRows.length
-      ? supabase.from("exceptions").upsert(exceptionRows, { onConflict: "id" })
+    exceptionRowsByKey.length
+      ? supabase
+          .from("exceptions")
+          .upsert(exceptionRowsByKey, { onConflict: "block_id,date" })
       : Promise.resolve({ error: null }),
     completionRows.length
       ? supabase.from("completions").upsert(completionRows, { onConflict: "id" })
