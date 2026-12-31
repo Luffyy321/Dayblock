@@ -134,7 +134,8 @@ module.exports = async function handler(request, response) {
       process.env.VAPID_PUBLIC_KEY,
       process.env.VAPID_PRIVATE_KEY,
     );
-    const testMode = request.query?.test === "1";
+    const testMode =
+      request.query?.test === "1" || request.headers["x-dayblock-test"] === "1";
     const now = new Date();
     const paris = parisDateAndTime(now);
     const { date } = paris;
