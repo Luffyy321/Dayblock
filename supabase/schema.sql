@@ -29,6 +29,14 @@ create table if not exists public.exceptions (
 alter table public.blocks enable row level security;
 alter table public.exceptions enable row level security;
 
+create table if not exists public.courses_cache (
+  id text primary key,
+  payload jsonb not null,
+  fetched_at timestamptz not null default now()
+);
+
+alter table public.courses_cache enable row level security;
+
 grant select, insert, update, delete on public.blocks to authenticated;
 grant select, insert, update, delete on public.exceptions to authenticated;
 

@@ -14,6 +14,7 @@ const form = document.querySelector("#block-form");
 const formError = document.querySelector("#form-error");
 
 let planning = loadPlanning();
+let courses = [];
 let weekStart = startOfWeek(todayInParis());
 let longPressTimer;
 let longPressBlockId;
@@ -281,6 +282,29 @@ function showPage(pageId) {
   if (selectedPage === "aujourd-hui") renderToday();
 }
 
+async function loadCourses(forceRefresh = false) {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session) {
+    courses = [];
+    return;
+  }
+
+  try {
+    const response = await fetch(`/api/courses${forceRefresh ? "?refresh=1" : ""}`, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    courses = data.courses || [];
+  } catch (error) {
+    console.error("Chargement des cours échoué.", error);
+  }
+  renderWeek();
+  renderToday();
+}
+
 function showPageFromHash() {
   showPage(window.location.hash.slice(1));
 }
@@ -295,7 +319,7 @@ function getBlockForDate(block, dateString) {
 
 function getBlocksForDate(dateString) {
   const dayIndex = parseDate(dateString).getDay();
-  const blocks = planning.blocks
+  const localBlocks = planning.blocks
     .filter((block) => {
       if (block.repeatType === "date") return block.date === dateString;
       return block.days.includes(dayIndex);
@@ -303,11 +327,47 @@ function getBlocksForDate(dateString) {
     .map((block) => getBlockForDate(block, dateString))
     .filter(Boolean);
 
+  const courseBlocks = courses
+    .filter((course) => courseDateInParis(course.start) === dateString)
+    .map((course) => ({
+      id: `course-${course.start}-${course.title}`,
+      title: course.title,
+      type: "course",
+      start: courseTimeInParis(course.start),
+      end: courseTimeInParis(course.end),
+      category: course.room || "Cours",
+      color: "#7d9cc8",
+      icon: "▤",
+      readonly: true,
+    }));
+
   const exceptionOnly = planning.exceptions
     .filter((exception) => exception.date === dateString && exception.isStandalone)
     .map((exception) => exception.block);
 
-  return [...blocks, ...exceptionOnly].sort((a, b) => a.start.localeCompare(b.start));
+  return [...localBlocks, ...courseBlocks, ...exceptionOnly].sort((a, b) =>
+    a.start.localeCompare(b.start),
+  );
+}
+
+function courseDateInParis(value) {
+  const parts = new Intl.DateTimeFormat("fr-FR", {
+    timeZone: "Europe/Paris",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(value));
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function courseTimeInParis(value) {
+  return new Intl.DateTimeFormat("fr-FR", {
+    timeZone: "Europe/Paris",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(value));
 }
 
 function renderWeek() {
@@ -368,7 +428,12 @@ function createBlockElement(block, date) {
     <strong>${escapeHtml(block.icon)} ${escapeHtml(block.title)}</strong>
     <span>${escapeHtml(block.category)}</span>
   `;
-  element.addEventListener("click", () => openEditor(block, date));
+  if (block.readonly) {
+    element.draggable = false;
+    element.classList.add("readonly-block");
+  } else {
+    element.addEventListener("click", () => openEditor(block, date));
+  }
   element.addEventListener("dragstart", (event) => {
     event.dataTransfer.setData("text/plain", block.id);
   });
@@ -545,6 +610,31 @@ function submitBlock(event) {
     updatedAt: new Date().toISOString(),
   };
 
+  const datesToCheck =
+    repeatType === "date"
+      ? [block.date]
+      : block.days.map((day) => {
+          const date = parseDate(weekStart);
+          const difference = day === 0 ? 6 : day - 1;
+          date.setDate(date.getDate() + difference);
+          return toDateString(date);
+        });
+  const conflicts = datesToCheck.flatMap((date) =>
+    getBlocksForDate(date).filter(
+      (existing) =>
+        existing.id !== blockId &&
+        existing.start < block.end &&
+        existing.end > block.start,
+    ),
+  );
+  if (conflicts.length) {
+    const nextSlot = findNextFreeSlot(block, datesToCheck[0]);
+    formError.textContent = nextSlot
+      ? `Chevauchement avec ${conflicts[0].title}. Prochain créneau libre : ${nextSlot}.`
+      : `Chevauchement avec ${conflicts[0].title}. Aucun créneau libre sur cette journée.`;
+    return;
+  }
+
   if (exceptionDate && document.querySelector("#exception-only").checked && blockId) {
     planning.exceptions = planning.exceptions.filter(
       (item) => !(item.blockId === blockId && item.date === exceptionDate),
@@ -575,6 +665,33 @@ function submitBlock(event) {
   closeEditor();
   renderWeek();
   renderToday();
+}
+
+function findNextFreeSlot(block, date) {
+  const occupied = getBlocksForDate(date).filter((item) => item.id !== block.id);
+  const duration =
+    timeToMinutes(block.end) - timeToMinutes(block.start);
+  for (let start = timeToMinutes(block.start); start + duration <= 23 * 60 + 59; start += 30) {
+    const end = start + duration;
+    const candidateStart = minutesToTime(start);
+    const candidateEnd = minutesToTime(end);
+    const conflict = occupied.some(
+      (item) => item.start < candidateEnd && item.end > candidateStart,
+    );
+    if (!conflict) return `${candidateStart}–${candidateEnd}`;
+  }
+  return null;
+}
+
+function timeToMinutes(value) {
+  const [hour, minute] = value.split(":").map(Number);
+  return hour * 60 + minute;
+}
+
+function minutesToTime(value) {
+  const hour = String(Math.floor(value / 60)).padStart(2, "0");
+  const minute = String(value % 60).padStart(2, "0");
+  return `${hour}:${minute}`;
 }
 
 function deleteBlock() {
@@ -709,6 +826,7 @@ document.querySelector("#next-week").addEventListener("click", () => {
   renderWeek();
 });
 document.querySelector("#add-block").addEventListener("click", () => openEditor());
+document.querySelector("#refresh-courses").addEventListener("click", () => loadCourses(true));
 document.querySelector("#close-editor").addEventListener("click", closeEditor);
 document.querySelector("#delete-block").addEventListener("click", deleteBlock);
 document.querySelector("#duplicate-block").addEventListener("click", duplicateBlock);
@@ -725,3 +843,4 @@ form.querySelectorAll('[name="repeatType"]').forEach((radio) => {
 form.addEventListener("submit", submitBlock);
 showPageFromHash();
 initializeAuth();
+loadCourses();

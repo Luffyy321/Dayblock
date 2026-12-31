@@ -272,7 +272,13 @@ h3 {
 
 .planning-toolbar {
   justify-content: space-between;
+  flex-wrap: wrap;
   margin-bottom: 18px;
+}
+
+.planning-actions {
+  display: flex;
+  gap: 10px;
 }
 
 .week-navigation {
@@ -387,6 +393,16 @@ h3 {
 .planning-block.long-press {
   cursor: grabbing;
   box-shadow: 0 0 0 2px var(--accent);
+}
+
+.planning-block.readonly-block {
+  cursor: default;
+  border-left-style: double;
+  opacity: 0.88;
+}
+
+.planning-block.readonly-block:hover {
+  box-shadow: none;
 }
 
 .planning-block strong,

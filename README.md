@@ -28,6 +28,25 @@ Cette étape ajoute :
 
 Les données ne sont pas encore synchronisées avec Supabase.
 
+## Étape 4 — Cours
+
+Cette étape ajoute :
+
+- l'API `/api/courses`, qui lit l'iCal Pronote côté serveur ;
+- un cache d'une heure dans Supabase ;
+- l'affichage des cours en lecture seule ;
+- la détection des conflits avec les blocs locaux ;
+- la proposition du prochain créneau libre.
+
+Variables d'environnement Vercel à configurer :
+
+- `SUPABASE_URL` ;
+- `SUPABASE_ANON_KEY` ;
+- `SUPABASE_SERVICE_ROLE_KEY` ;
+- `ICAL_URL`.
+
+Exécuter à nouveau [supabase/schema.sql](./supabase/schema.sql) pour créer `courses_cache`.
+
 ## Étape 3 — Synchronisation
 
 Cette étape ajoute :
