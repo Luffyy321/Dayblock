@@ -220,7 +220,7 @@ export function createPlanner(api) {
     reserve.replaceChildren();
     const templates = api.templates();
     if (!templates.length) {
-      reserve.append(el("p", "reserve-empty", "Crée un premier bloc, puis glisse-le dans la grille."));
+      reserve.append(el("p", "reserve-empty", "Ta réserve est vide. Ajoute un bloc avec le bouton +."));
     }
     templates.forEach((template) => {
       const minutes = toMinutes(template.end) - toMinutes(template.start);
@@ -240,13 +240,11 @@ export function createPlanner(api) {
         render();
       });
       item.append(main);
-      if (template.saved) {
-        const edit = el("button", "piece-edit", "✎");
-        edit.type = "button";
-        edit.setAttribute("aria-label", `Modifier ${template.title}`);
-        edit.addEventListener("click", () => api.onEditTemplate(template));
-        item.append(edit);
-      }
+      const edit = el("button", "piece-edit", "✎");
+      edit.type = "button";
+      edit.setAttribute("aria-label", `Modifier ou retirer ${template.title}`);
+      edit.addEventListener("click", () => api.onEditTemplate(template));
+      item.append(edit);
       reserve.append(item);
     });
     hint.hidden = !picked;

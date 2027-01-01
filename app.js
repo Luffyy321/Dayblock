@@ -25,6 +25,13 @@ let weekStart = startOfWeek(todayInParis());
 let planner;
 const sheet = document.querySelector("#block-sheet");
 const isTemplate = (block) => block.repeatType === "weekly" && !block.days?.length;
+const templateKey = (block) => `${block.type}|${block.title.trim().toLowerCase()}`;
+const COLORS = {
+  task: ["#6c5ce7", "#2f80ed", "#0f9d9d", "#27a35a", "#d9508a", "#e0575b", "#a34fd6", "#b7860b"],
+  moment: ["#d9883d", "#8a9656", "#a87b66", "#7b8794"],
+};
+const ICONS = ["•", "📚", "💻", "🎨", "🎮", "🏐", "🏃", "🍽️", "😴", "🚌", "🛒", "🧹"];
+const DURATIONS = [15, 30, 45, 60, 90, 120, 180, 240];
 const OUTBOX_KEY = "dayblock-outbox-v1";
 const BACKUP_KEY = "dayblock-planning-backup";
 let savedPlanning = structuredClone(planning);
@@ -235,6 +242,7 @@ async function runSync() {
   renderWeek();
   renderToday();
   renderProgression();
+  seedReserve();
 
   if (failure) setSyncStatus("Erreur", failure.message);
   else setSyncStatus("Synchronisé");
@@ -243,6 +251,7 @@ async function runSync() {
 function setSyncStatus(text, detail = "") {
   const status = document.querySelector("#sync-status");
   status.textContent = text;
+  status.dataset.state = text === "Synchronisé" ? "ok" : text === "Erreur" ? "error" : "wait";
   status.title = detail;
 }
 
@@ -432,16 +441,90 @@ function statusOf(block, date) {
   return status === "todo" && isPassed(block, date) ? "passed" : status;
 }
 
-// Réserve : les blocs enregistrés comme modèles, puis ceux déjà utilisés dans le planning.
+// Réserve : uniquement les modèles, qu'on peut donc supprimer sans toucher au planning.
 function getTemplates() {
   const seen = new Map();
-  const add = (block, saved) => {
-    const key = `${block.type}|${block.title.trim().toLowerCase()}`;
-    if (!seen.has(key)) seen.set(key, { ...block, saved });
+  planning.blocks.filter(isTemplate).forEach((block) => {
+    if (!seen.has(templateKey(block))) seen.set(templateKey(block), block);
+  });
+  return [...seen.values()].sort((a, b) => a.type.localeCompare(b.type) * -1 || a.title.localeCompare(b.title, "fr"));
+}
+
+function asTemplate(block) {
+  const length = toMinutes(block.end) - toMinutes(block.start);
+  return {
+    ...block,
+    id: crypto.randomUUID(),
+    start: "09:00",
+    end: toTime(Math.min(23 * 60 + 59, 9 * 60 + length)),
+    repeatType: "weekly",
+    days: [],
+    date: "",
+    updatedAt: new Date().toISOString(),
   };
-  planning.blocks.filter(isTemplate).forEach((block) => add(block, true));
-  planning.blocks.filter((block) => !isTemplate(block)).forEach((block) => add(block, false));
-  return [...seen.values()].sort((a, b) => a.title.localeCompare(b.title, "fr"));
+}
+
+function addToReserve(block) {
+  if (!planning.blocks.some((item) => isTemplate(item) && templateKey(item) === templateKey(block))) {
+    planning.blocks.push(asTemplate(block));
+  }
+}
+
+// Une seule fois : remplit la réserve avec les blocs déjà présents dans le planning.
+function seedReserve() {
+  if (localStorage.getItem("dayblock-reserve-v1") || !planning.blocks.length) return;
+  localStorage.setItem("dayblock-reserve-v1", "1");
+  planning.blocks.filter((block) => !isTemplate(block)).forEach(addToReserve);
+  savePlanning();
+}
+
+// Couleur la moins utilisée parmi celles prévues pour ce type.
+function nextColor(type) {
+  const used = getTemplates().filter((block) => block.type === type).map((block) => block.color);
+  const count = (color) => used.filter((item) => item === color).length;
+  return COLORS[type].reduce((best, color) => (count(color) < count(best) ? color : best));
+}
+
+function recolorBlocks() {
+  const chosen = new Map();
+  const ranks = { task: 0, moment: 0 };
+  const colorFor = (block) => {
+    const key = templateKey(block);
+    if (!chosen.has(key)) chosen.set(key, COLORS[block.type][ranks[block.type]++ % COLORS[block.type].length]);
+    return chosen.get(key);
+  };
+  const updatedAt = new Date().toISOString();
+  planning.blocks.forEach((block) => Object.assign(block, { color: colorFor(block), updatedAt }));
+  planning.exceptions.forEach((exception) => {
+    if (exception.block) Object.assign(exception, { block: { ...exception.block, color: colorFor(exception.block) }, updatedAt });
+  });
+  savePlanning();
+  renderAll();
+  toast("Nouvelles couleurs appliquées.");
+}
+
+function removeBlock(blockId, date, onlyThisDay) {
+  if (date && onlyThisDay) {
+    const previous = planning.exceptions.find((item) => item.blockId === blockId && item.date === date);
+    planning.exceptions = planning.exceptions.filter((item) => item !== previous);
+    planning.exceptions.push({
+      id: previous?.id || crypto.randomUUID(),
+      blockId,
+      date,
+      deleted: true,
+      updatedAt: new Date().toISOString(),
+    });
+  } else {
+    const target = planning.blocks.find((item) => item.id === blockId);
+    // Supprimer un bloc de réserve retire aussi ses doublons.
+    const removed = (item) =>
+      item.id === blockId || (target && isTemplate(target) && isTemplate(item) && templateKey(item) === templateKey(target));
+    planning.blocks = planning.blocks.filter((item) => !removed(item));
+    planning.exceptions = planning.exceptions.filter((item) => item.blockId !== blockId);
+  }
+  savePlanning();
+  renderAll();
+  toast("Bloc supprimé.");
 }
 
 function editScope() {
@@ -466,9 +549,8 @@ function placeTemplate(template, date, start, end) {
   const conflict = findConflict([date], start, end);
   if (conflict) return toast(`Déjà pris par « ${conflict.title} ».`);
   const weekly = editScope() === "series";
-  const { saved, ...fields } = template;
   planning.blocks.push({
-    ...fields,
+    ...template,
     id: crypto.randomUUID(),
     start: toTime(start),
     end: toTime(end),
@@ -569,13 +651,13 @@ function openSheet(shown, date) {
   document.querySelector("#sheet-meta").textContent = [shown.category, labels[status]].filter(Boolean).join(", ");
   const actions = document.querySelector("#sheet-actions");
   actions.replaceChildren();
-  const add = (label, className, action) => {
+  const add = (label, className, action, keepOpen = false) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = className;
     button.textContent = label;
     button.addEventListener("click", () => {
-      sheet.close();
+      if (!keepOpen) sheet.close();
       action();
     });
     actions.append(button);
@@ -589,7 +671,21 @@ function openSheet(shown, date) {
     }
     add("Reporter", "secondary-button", () => reportTask(shown, date));
   }
-  if (!shown.readonly) add("Modifier", "secondary-button", () => openEditor(shown, date));
+  if (!shown.readonly) {
+    add("Modifier", "secondary-button", () => openEditor(shown, date));
+    const weekly = planning.blocks.find((item) => item.id === shown.id)?.repeatType === "weekly";
+    add("Supprimer", "danger-button", () => {
+      actions.replaceChildren();
+      document.querySelector("#sheet-meta").textContent = "Que veux-tu supprimer ?";
+      if (weekly) {
+        add("Seulement ce jour", "danger-button", () => removeBlock(shown.id, date, true));
+        add("Toute la répétition", "danger-button", () => removeBlock(shown.id, date, false));
+      } else {
+        add("Supprimer ce bloc", "danger-button", () => removeBlock(shown.id, date, false));
+      }
+      add("Garder", "secondary-button", () => {});
+    }, true);
+  }
   sheet.showModal();
 }
 
@@ -842,6 +938,48 @@ function renderToday() {
   });
 }
 
+function choiceChips(container, name, values, selected, decorate) {
+  container.replaceChildren(
+    ...values.map((value) => {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = name;
+      input.value = value;
+      input.checked = value === selected;
+      const face = document.createElement("span");
+      decorate(face, value, label);
+      label.append(input, face);
+      return label;
+    }),
+  );
+}
+
+function renderColors(selected) {
+  const type = form.elements.type.value;
+  const values = selected && !COLORS[type].includes(selected) ? [...COLORS[type], selected] : COLORS[type];
+  choiceChips(document.querySelector("#color-choices"), "color", values, selected || nextColor(type), (face, value, label) => {
+    label.style.setProperty("--swatch", value);
+    face.setAttribute("aria-label", `Couleur ${values.indexOf(value) + 1}`);
+  });
+}
+
+function renderDurations() {
+  const start = form.elements.start.value;
+  const end = form.elements.end.value;
+  const length = start && end ? toMinutes(end) - toMinutes(start) : 0;
+  const values = length > 0 && !DURATIONS.includes(length) ? [...DURATIONS, length].sort((a, b) => a - b) : DURATIONS;
+  choiceChips(document.querySelector("#duration-choices"), "duration", values.map(String), String(length), (face, value) => {
+    face.textContent = durationLabel(Number(value));
+  });
+}
+
+function applyDuration(length) {
+  if (!form.elements.start.value) return;
+  const start = toMinutes(form.elements.start.value);
+  form.elements.end.value = toTime(Math.min(23 * 60 + 59, start + length));
+}
+
 function openEditor(block = null, date = null, options = {}) {
   const template = options.template || Boolean(block && isTemplate(block));
   form.reset();
@@ -849,60 +987,50 @@ function openEditor(block = null, date = null, options = {}) {
   formError.textContent = "";
   document.querySelector("#block-id").value = block?.id || "";
   document.querySelector("#exception-date").value = date || "";
-  document.querySelector("#editor-title").textContent = block ? "Modifier un bloc" : "Ajouter un bloc";
+  document.querySelector("#editor-title").textContent = template
+    ? block ? "Modifier un bloc de réserve" : "Nouveau bloc de réserve"
+    : block ? "Modifier le bloc" : "Nouveau bloc";
+
+  const type = block?.type === "moment" ? "moment" : "task";
+  form.elements.type.value = type;
+  form.elements.title.value = block?.title || "";
+  form.elements.category.value = block?.category || "";
+  form.elements.start.value = block?.start || (options.start !== undefined ? toTime(options.start) : "09:00");
+  form.elements.end.value = block?.end || (options.end !== undefined ? toTime(options.end) : "10:00");
+  form.elements.difficulty.value = block?.difficulty || "easy";
+
+  const icon = block?.icon || "•";
+  const icons = ICONS.includes(icon) ? ICONS : [...ICONS, icon];
+  choiceChips(document.querySelector("#icon-choices"), "icon", icons, icon, (face, value) => {
+    face.textContent = value === "•" ? "Aucune" : value;
+  });
+  renderColors(block?.color);
+  renderDurations();
+  document.querySelector("#category-list").replaceChildren(
+    ...[...new Set(planning.blocks.map((item) => item.category).filter(Boolean))].map((value) => new Option(value)),
+  );
+
+  form.elements.repeatType.value = block?.repeatType || "weekly";
+  form.elements.date.value = block?.date || date || todayInParis();
+  const dayOfDate = String(parseDate(date || todayInParis()).getDay());
+  document.querySelectorAll("#weekday-picker input").forEach((checkbox) => {
+    checkbox.checked = block ? block.days?.includes(Number(checkbox.value)) || false : checkbox.value === dayOfDate;
+  });
+
+  const canLimit = Boolean(block && date && !template && block.repeatType === "weekly");
+  document.querySelector("#exception-option").hidden = !canLimit;
+  document.querySelector("#exception-only").checked = canLimit && editScope() === "once";
+  document.querySelector("#repeat-field").hidden = template;
+  document.querySelector("#time-row").hidden = template;
   document.querySelector("#delete-block").hidden = !block;
-  document.querySelector("#duplicate-block").hidden = !block;
-
-  const typeSelect = document.querySelector("#block-type");
-  const difficultyField = document.querySelector("#difficulty-field");
-  const difficulty = document.querySelector("#block-difficulty");
-  const repeatField = document.querySelector("#repeat-field");
-  const exceptionOption = document.querySelector("#exception-option");
-  const exceptionOnly = document.querySelector("#exception-only");
-  exceptionOption.hidden = true;
-
-  if (block) {
-    document.querySelector("#block-title").value = block.title;
-    document.querySelector("#block-category").value = block.category;
-    document.querySelector("#block-start").value = block.start;
-    document.querySelector("#block-end").value = block.end;
-    document.querySelector("#block-color").value = block.color;
-    document.querySelector("#block-icon").value = block.icon;
-    typeSelect.value = block.type;
-    difficulty.value = block.difficulty || "";
-    document.querySelector(`input[name="repeatType"][value="${block.repeatType}"]`).checked = true;
-    document.querySelector("#block-date").value = block.date || date || "";
-    document.querySelectorAll("#weekday-picker input").forEach((checkbox) => {
-      checkbox.checked = block.days?.includes(Number(checkbox.value)) || false;
-    });
-    exceptionOption.hidden = block.repeatType !== "weekly";
-    exceptionOnly.checked = block.repeatType === "weekly";
-  } else {
-    document.querySelector("#block-start").value = "09:00";
-    document.querySelector("#block-end").value = "10:00";
-    document.querySelector("#block-category").value = "";
-    document.querySelector("#block-icon").value = "•";
-    document.querySelector("#block-date").value = date || todayInParis();
-    document.querySelectorAll("#weekday-picker input").forEach((checkbox) => {
-      checkbox.checked = checkbox.value === String(parseDate(date || todayInParis()).getDay());
-    });
-    repeatField.queryHidden = false;
-  }
-
-  difficultyField.hidden = typeSelect.value !== "task";
+  document.querySelector("#delete-block").textContent = template ? "Retirer" : "Supprimer";
+  document.querySelector("#delete-block").dataset.armed = "";
+  document.querySelector("#duplicate-block").hidden = !block || template;
+  setDifficultyVisibility();
   updateRepeatVisibility();
-  repeatField.hidden = template;
-  if (template) {
-    exceptionOption.hidden = true;
-    exceptionOnly.checked = false;
-    document.querySelector("#editor-title").textContent = block ? "Modifier le bloc de réserve" : "Nouveau bloc de réserve";
-    document.querySelector("#duplicate-block").hidden = true;
-  }
-  if (options.start !== undefined) {
-    document.querySelector("#block-start").value = toTime(options.start);
-    document.querySelector("#block-end").value = toTime(options.end);
-  }
   editor.showModal();
+  form.scrollTop = 0;
+  document.querySelector(".editor-body").scrollTop = 0;
 }
 
 function closeEditor() {
@@ -910,15 +1038,15 @@ function closeEditor() {
 }
 
 function updateRepeatVisibility() {
-  const repeatType = form.querySelector('[name="repeatType"]:checked').value;
-  document.querySelector("#single-date-field").hidden = repeatType !== "date";
-  document.querySelector("#weekday-picker").hidden = repeatType !== "weekly";
+  const repeatType = form.elements.repeatType.value;
+  const onlyThisDay = document.querySelector("#exception-only").checked;
+  document.querySelector("#repeat-choices").hidden = onlyThisDay;
+  document.querySelector("#single-date-field").hidden = onlyThisDay || repeatType !== "date";
+  document.querySelector("#weekday-picker").hidden = onlyThisDay || repeatType !== "weekly";
 }
 
 function setDifficultyVisibility() {
-  const isTask = document.querySelector("#block-type").value === "task";
-  document.querySelector("#difficulty-field").hidden = !isTask;
-  if (!isTask) document.querySelector("#block-difficulty").value = "";
+  document.querySelector("#difficulty-field").hidden = form.elements.type.value !== "task";
 }
 
 function submitBlock(event) {
@@ -953,7 +1081,7 @@ function submitBlock(event) {
     type: data.get("type"),
     start,
     end,
-    category: data.get("category").trim(),
+    category: data.get("category").trim() || (data.get("type") === "task" ? "Tâche" : "Pause"),
     color: data.get("color"),
     icon: data.get("icon").trim(),
     difficulty: data.get("type") === "task" ? data.get("difficulty") : "",
@@ -1011,6 +1139,7 @@ function submitBlock(event) {
     const existingIndex = planning.blocks.findIndex((item) => item.id === blockId);
     if (existingIndex >= 0) planning.blocks[existingIndex] = block;
     else planning.blocks.push(block);
+    if (!template && !blockId) addToReserve(block);
   }
 
   savePlanning();
@@ -1046,45 +1175,39 @@ function minutesToTime(value) {
   return `${hour}:${minute}`;
 }
 
+// Deux appuis pour supprimer, afin d'éviter les erreurs.
 function deleteBlock() {
+  const button = document.querySelector("#delete-block");
   const blockId = document.querySelector("#block-id").value;
-  const exceptionDate = document.querySelector("#exception-date").value;
   if (!blockId) return;
-
-  if (exceptionDate && document.querySelector("#exception-only").checked) {
-    const removedException = planning.exceptions.find(
-      (item) => item.blockId === blockId && item.date === exceptionDate,
-    );
-    planning.exceptions = planning.exceptions.filter(
-      (item) => !(item.blockId === blockId && item.date === exceptionDate),
-    );
-    planning.exceptions.push({
-      id: removedException?.id || crypto.randomUUID(),
-      blockId,
-      date: exceptionDate,
-      deleted: true,
-      updatedAt: new Date().toISOString(),
-    });
-  } else {
-    planning.blocks = planning.blocks.filter((block) => block.id !== blockId);
-    planning.exceptions = planning.exceptions.filter((item) => item.blockId !== blockId);
+  if (!button.dataset.armed) {
+    button.dataset.armed = "1";
+    button.textContent = "Confirmer ?";
+    return;
   }
-  savePlanning();
   closeEditor();
-  renderWeek();
-  renderToday();
+  removeBlock(blockId, document.querySelector("#exception-date").value, document.querySelector("#exception-only").checked);
 }
 
 function duplicateBlock() {
   const blockId = document.querySelector("#block-id").value;
   const block = planning.blocks.find((item) => item.id === blockId);
   if (!block) return;
-  planning.blocks.push({ ...block, id: crypto.randomUUID() });
-  planning.blocks[planning.blocks.length - 1].updatedAt = new Date().toISOString();
+  const date = document.querySelector("#exception-date").value || block.date || todayInParis();
+  const copy = { ...block, id: crypto.randomUUID(), updatedAt: new Date().toISOString() };
+  const slot = findNextFreeSlot(copy, date);
+  if (!slot) {
+    formError.textContent = "Aucun créneau libre plus tard dans cette journée.";
+    return;
+  }
+  [copy.start, copy.end] = slot.split("–");
+  if (copy.repeatType === "weekly") copy.days = [parseDate(date).getDay()];
+  else copy.date = date;
+  planning.blocks.push(copy);
   savePlanning();
   closeEditor();
-  renderWeek();
-  renderToday();
+  renderAll();
+  toast(`Copie placée à ${copy.start}.`);
 }
 
 function escapeHtml(value) {
@@ -1114,7 +1237,7 @@ async function handleAccountButton() {
   if (session) {
     await supabase.auth.signOut();
     setSyncStatus("Local");
-    document.querySelector("#account-button").textContent = "Se connecter";
+    document.querySelector("#account-button").textContent = "Connexion";
     return;
   }
   document.querySelector("#auth-email").value = "clemv490@gmail.com";
@@ -1126,7 +1249,7 @@ async function initializeAuth() {
     data: { session },
   } = await supabase.auth.getSession();
   if (session) {
-    document.querySelector("#account-button").textContent = "Se déconnecter";
+    document.querySelector("#account-button").textContent = "Déconnexion";
     await synchronize();
   } else {
     setSyncStatus("Local");
@@ -1134,8 +1257,8 @@ async function initializeAuth() {
 
   supabase.auth.onAuthStateChange((event, nextSession) => {
     document.querySelector("#account-button").textContent = nextSession
-      ? "Se déconnecter"
-      : "Se connecter";
+      ? "Déconnexion"
+      : "Connexion";
     if (event === "SIGNED_IN") {
       setTimeout(() => {
         synchronize();
@@ -1278,6 +1401,7 @@ document.querySelector("#today-week").addEventListener("click", () => {
   weekStart = startOfWeek(todayInParis());
   renderWeek();
 });
+document.querySelector("#recolor-blocks").addEventListener("click", recolorBlocks);
 document.querySelector("#close-sheet").addEventListener("click", () => sheet.close());
 setInterval(() => {
   if (document.visibilityState !== "visible") return;
@@ -1299,7 +1423,18 @@ document.querySelector("#refresh-courses").addEventListener("click", () => loadC
 document.querySelector("#close-editor").addEventListener("click", closeEditor);
 document.querySelector("#delete-block").addEventListener("click", deleteBlock);
 document.querySelector("#duplicate-block").addEventListener("click", duplicateBlock);
-document.querySelector("#block-type").addEventListener("change", setDifficultyVisibility);
+form.addEventListener("change", (event) => {
+  const { name, value, id } = event.target;
+  if (name === "type") {
+    setDifficultyVisibility();
+    renderColors();
+  } else if (name === "duration") applyDuration(Number(value));
+  else if (name === "start") {
+    const chosen = form.querySelector('[name="duration"]:checked');
+    if (chosen) applyDuration(Number(chosen.value));
+  } else if (name === "end") renderDurations();
+  else if (id === "exception-only") updateRepeatVisibility();
+});
 document.querySelector("#account-button").addEventListener("click", handleAccountButton);
 document.querySelector("#sync-button").addEventListener("click", synchronizeNow);
 document.querySelector("#close-auth").addEventListener("click", () =>
@@ -1316,6 +1451,11 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") synchronize();
 });
 showPageFromHash();
+supabase.auth.getSession().then(({ data }) => {
+  if (data.session) return;
+  seedReserve();
+  renderAll();
+});
 initializeAuth();
 loadCourses();
 registerServiceWorker();

@@ -54,8 +54,8 @@
           </div>
           <div class="header-actions">
             <span class="status-pill" id="sync-status">Local</span>
-            <button class="secondary-button" id="sync-button" type="button">Synchroniser</button>
-            <button class="secondary-button" id="account-button" type="button">Se connecter</button>
+            <button class="icon-button" id="sync-button" type="button" aria-label="Synchroniser" title="Synchroniser">↻</button>
+            <button class="secondary-button" id="account-button" type="button">Connexion</button>
           </div>
         </header>
 
@@ -160,6 +160,11 @@
             </label>
           </article>
           <article class="surface-card">
+            <h2>Couleurs</h2>
+            <p class="muted">Donne une couleur différente à chaque bloc existant, selon qu'il s'agit d'une tâche ou d'un moment.</p>
+            <button class="secondary-button" id="recolor-blocks" type="button">Recolorer mes blocs</button>
+          </article>
+          <article class="surface-card">
             <h2>Sauvegarde</h2>
             <p class="muted">Télécharge tes blocs et tes validations dans un fichier.</p>
             <button class="secondary-button" id="export-data" type="button">Exporter mes données</button>
@@ -202,7 +207,7 @@
       <form id="auth-form">
         <div class="editor-header">
           <div>
-            <p class="eyebrow">Compte Dayblock</p>
+            
             <h2>Se connecter</h2>
           </div>
           <button class="icon-button" id="close-auth" type="button" aria-label="Fermer">×</button>
@@ -221,105 +226,85 @@
       </form>
     </dialog>
 
-    <dialog class="block-editor" id="block-editor">
+    <dialog class="block-editor" id="block-editor" aria-labelledby="editor-title">
       <form id="block-form">
         <div class="editor-header">
-          <div>
-            <p class="eyebrow">Planning</p>
-            <h2 id="editor-title">Ajouter un bloc</h2>
-          </div>
+          <h2 id="editor-title">Nouveau bloc</h2>
           <button class="icon-button" id="close-editor" type="button" aria-label="Fermer">×</button>
         </div>
+        <div class="editor-body">
+          <input id="block-id" name="id" type="hidden" />
+          <input id="exception-date" name="exceptionDate" type="hidden" />
 
-        <input id="block-id" name="id" type="hidden" />
-        <input id="exception-date" name="exceptionDate" type="hidden" />
-
-        <label>
-          Titre
-          <input id="block-title" name="title" type="text" maxlength="80" required />
-        </label>
-
-        <div class="form-row">
-          <label>
-            Type
-            <select id="block-type" name="type" required>
-              <option value="task">Tâche</option>
-              <option value="moment">Moment</option>
-            </select>
-          </label>
-          <label>
-            Catégorie
-            <input id="block-category" name="category" type="text" maxlength="40" required />
-          </label>
-        </div>
-
-        <div class="form-row">
-          <label>
-            Début
-            <input id="block-start" name="start" type="time" required />
-          </label>
-          <label>
-            Fin
-            <input id="block-end" name="end" type="time" required />
-          </label>
-        </div>
-
-        <div class="form-row">
-          <label>
-            Couleur
-            <input id="block-color" name="color" type="color" value="#6c63ff" required />
-          </label>
-          <label>
-            Icône
-            <input id="block-icon" name="icon" type="text" maxlength="4" required />
-          </label>
-        </div>
-
-        <label id="difficulty-field">
-          Difficulté
-          <select id="block-difficulty" name="difficulty">
-            <option value="">Choisir</option>
-            <option value="easy">Facile</option>
-            <option value="medium">Moyenne</option>
-            <option value="hard">Difficile</option>
-          </select>
-        </label>
-
-        <fieldset id="repeat-field">
-          <legend>Répétition</legend>
-          <label class="radio-label">
-            <input type="radio" name="repeatType" value="weekly" checked />
-            Semaine type
-          </label>
-          <label class="radio-label">
-            <input type="radio" name="repeatType" value="date" />
-            Date unique
-          </label>
-          <div class="weekday-picker" id="weekday-picker">
-            <label><input type="checkbox" value="1" />Lun</label>
-            <label><input type="checkbox" value="2" />Mar</label>
-            <label><input type="checkbox" value="3" />Mer</label>
-            <label><input type="checkbox" value="4" />Jeu</label>
-            <label><input type="checkbox" value="5" />Ven</label>
-            <label><input type="checkbox" value="6" />Sam</label>
-            <label><input type="checkbox" value="0" />Dim</label>
+          <div class="choices two">
+            <label><input type="radio" name="type" value="task" checked /><span>Tâche<small>à valider, donne de l'XP</small></span></label>
+            <label><input type="radio" name="type" value="moment" /><span>Moment<small>repas, pause, trajet</small></span></label>
           </div>
-          <label id="single-date-field" hidden>
-            Date
-            <input id="block-date" name="date" type="date" />
+
+          <label class="field">Titre
+            <input id="block-title" name="title" type="text" maxlength="80" placeholder="Ex. Révisions" autocomplete="off" required />
           </label>
-        </fieldset>
 
-        <label class="radio-label" id="exception-option" hidden>
-          <input id="exception-only" type="checkbox" />
-          Modifier uniquement ce jour
-        </label>
+          <div class="time-row" id="time-row">
+            <label class="field">Début <input id="block-start" name="start" type="time" required /></label>
+            <label class="field">Fin <input id="block-end" name="end" type="time" required /></label>
+          </div>
+          <fieldset>
+            <legend>Durée</legend>
+            <div class="choices wrap" id="duration-choices"></div>
+          </fieldset>
 
-        <p class="form-error" id="form-error" role="alert"></p>
-        <div class="editor-actions">
-          <button class="danger-button" id="delete-block" type="button" hidden>Supprimer</button>
-          <button class="secondary-button" id="duplicate-block" type="button" hidden>Dupliquer</button>
-          <button class="primary-button" type="submit">Enregistrer</button>
+          <fieldset>
+            <legend>Couleur</legend>
+            <div class="choices wrap swatches" id="color-choices"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Icône</legend>
+            <div class="choices wrap" id="icon-choices"></div>
+          </fieldset>
+
+          <fieldset id="difficulty-field">
+            <legend>Difficulté</legend>
+            <div class="choices three">
+              <label><input type="radio" name="difficulty" value="easy" checked /><span>Facile<small>10 XP</small></span></label>
+              <label><input type="radio" name="difficulty" value="medium" /><span>Moyenne<small>20 XP</small></span></label>
+              <label><input type="radio" name="difficulty" value="hard" /><span>Difficile<small>35 XP</small></span></label>
+            </div>
+          </fieldset>
+
+          <label class="field">Catégorie (facultatif)
+            <input id="block-category" name="category" type="text" maxlength="40" list="category-list" />
+            <datalist id="category-list"></datalist>
+          </label>
+
+          <fieldset id="repeat-field">
+            <legend>Quand</legend>
+            <label class="check" id="exception-option" hidden>
+              <input id="exception-only" type="checkbox" /> Modifier seulement ce jour
+            </label>
+            <div class="choices two" id="repeat-choices">
+              <label><input type="radio" name="repeatType" value="weekly" checked /><span>Chaque semaine</span></label>
+              <label><input type="radio" name="repeatType" value="date" /><span>Une seule fois</span></label>
+            </div>
+            <div class="choices weekday-picker" id="weekday-picker">
+                <label><input type="checkbox" value="1" /><span>Lun</span></label>
+                <label><input type="checkbox" value="2" /><span>Mar</span></label>
+                <label><input type="checkbox" value="3" /><span>Mer</span></label>
+                <label><input type="checkbox" value="4" /><span>Jeu</span></label>
+                <label><input type="checkbox" value="5" /><span>Ven</span></label>
+                <label><input type="checkbox" value="6" /><span>Sam</span></label>
+                <label><input type="checkbox" value="0" /><span>Dim</span></label>
+            </div>
+            <label class="field" id="single-date-field" hidden>Date <input id="block-date" name="date" type="date" /></label>
+          </fieldset>
+        </div>
+        <div class="editor-footer">
+          <p class="form-error" id="form-error" role="alert"></p>
+          <div class="editor-actions">
+            <button class="danger-button" id="delete-block" type="button" hidden>Supprimer</button>
+            <button class="secondary-button" id="duplicate-block" type="button" hidden>Dupliquer</button>
+            <button class="primary-button" type="submit">Enregistrer</button>
+          </div>
         </div>
       </form>
     </dialog>
