@@ -10,6 +10,20 @@ import { addOperations, applyOperations, diffPlanning } from "./sync.js";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const STORAGE_KEY = "dayblock-planning-v1";
+// Créer un formateur de date coûte cher : on n'en crée qu'un de chaque.
+const PARIS_DATE = new Intl.DateTimeFormat("fr-FR", {
+  timeZone: "Europe/Paris",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const PARIS_TIME = new Intl.DateTimeFormat("fr-FR", {
+  timeZone: "Europe/Paris",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
 const validPages = ["aujourd-hui", "semaine", "progression", "reglages"];
 const pages = document.querySelectorAll(".page");
 const pageTitle = document.querySelector("#page-title");
@@ -394,15 +408,13 @@ async function synchronizeNow() {
   await synchronize();
 }
 
-function todayInParis() {
-  const parts = new Intl.DateTimeFormat("fr-FR", {
-    timeZone: "Europe/Paris",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+function dateInParis(value) {
+  const values = Object.fromEntries(PARIS_DATE.formatToParts(value).map((part) => [part.type, part.value]));
   return `${values.year}-${values.month}-${values.day}`;
+}
+
+function todayInParis() {
+  return dateInParis(new Date());
 }
 
 function parseDate(dateString) {
@@ -509,19 +521,7 @@ function getBlocksForDate(dateString) {
     .map((block) => getBlockForDate(block, dateString))
     .filter(Boolean);
 
-  const courseBlocks = courses
-    .filter((course) => courseDateInParis(course.start) === dateString)
-    .map((course) => ({
-      id: `course-${course.start}-${course.title}`,
-      title: course.title,
-      type: "course",
-      start: courseTimeInParis(course.start),
-      end: courseTimeInParis(course.end),
-      category: course.room || "Cours",
-      color: "#7d9cc8",
-      icon: "▤",
-      readonly: true,
-    }));
+  const courseBlocks = coursesByDate().get(dateString) || [];
 
   const exceptionOnly = planning.exceptions
     .filter((exception) => exception.date === dateString && exception.isStandalone)
@@ -532,24 +532,32 @@ function getBlocksForDate(dateString) {
   );
 }
 
-function courseDateInParis(value) {
-  const parts = new Intl.DateTimeFormat("fr-FR", {
-    timeZone: "Europe/Paris",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date(value));
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
+function courseTimeInParis(value) {
+  return PARIS_TIME.format(new Date(value));
 }
 
-function courseTimeInParis(value) {
-  return new Intl.DateTimeFormat("fr-FR", {
-    timeZone: "Europe/Paris",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(new Date(value));
+// Les cours sont convertis une seule fois, puis rangés par jour.
+let courseIndex = { source: null, days: new Map() };
+function coursesByDate() {
+  if (courseIndex.source === courses) return courseIndex.days;
+  const days = new Map();
+  courses.forEach((course) => {
+    const date = dateInParis(new Date(course.start));
+    if (!days.has(date)) days.set(date, []);
+    days.get(date).push({
+      id: `course-${course.start}-${course.title}`,
+      title: course.title,
+      type: "course",
+      start: courseTimeInParis(course.start),
+      end: courseTimeInParis(course.end),
+      category: course.room || "Cours",
+      color: "#7d9cc8",
+      icon: "▤",
+      readonly: true,
+    });
+  });
+  courseIndex = { source: courses, days };
+  return days;
 }
 
 function renderWeek() {
@@ -926,8 +934,15 @@ function renderProgression() {
 function calculateStreak() {
   let streak = 0;
   let jokerUsed = false;
+  // Avant la première tâche validée, aucun jour ne peut compter : inutile de remonter plus loin.
+  const first = planning.completions
+    .filter((item) => ["done", "partial"].includes(item.status))
+    .reduce((oldest, item) => (!oldest || item.date < oldest ? item.date : oldest), "");
+  if (!first) return 0;
+  const today = todayInParis();
   for (let offset = 0; offset < 366; offset += 1) {
-    const date = addDays(todayInParis(), -offset);
+    const date = addDays(today, -offset);
+    if (date < first) break;
     const tasks = getBlocksForDate(date).filter((block) => block.type === "task");
     if (!tasks.length) continue;
 
