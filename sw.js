@@ -1,10 +1,11 @@
-const CACHE_NAME = "dayblock-shell-v2";
+const CACHE_NAME = "dayblock-shell-v3";
 const SHELL_FILES = [
   "/",
   "/index.html",
   "/styles.css",
   "/app.js",
   "/sync.js",
+  "/planner.js",
   "/gamification-config.js",
   "/supabase-config.js",
   "/manifest.webmanifest",
@@ -29,7 +30,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   // Seuls les fichiers de l'application sont mis en cache, jamais les données Supabase ni l'API.
   const isAppFile = url.origin === self.location.origin && !url.pathname.startsWith("/api/");
-  const isLibrary = url.hostname === "esm.sh";
+  const isLibrary = ["esm.sh", "fonts.googleapis.com", "fonts.gstatic.com"].includes(url.hostname);
   if (event.request.method !== "GET" || (!isAppFile && !isLibrary)) return;
   // Réseau d'abord, cache seulement hors ligne.
   event.respondWith(

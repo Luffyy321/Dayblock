@@ -5,6 +5,7 @@ import {
   VAPID_PUBLIC_KEY,
 } from "./supabase-config.js";
 import { GAMIFICATION } from "./gamification-config.js";
+import { createPlanner, durationLabel, toMinutes, toTime } from "./planner.js";
 import { addOperations, applyOperations, diffPlanning } from "./sync.js";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -13,7 +14,6 @@ const validPages = ["aujourd-hui", "semaine", "progression", "reglages"];
 const pages = document.querySelectorAll(".page");
 const pageTitle = document.querySelector("#page-title");
 const navigationLinks = document.querySelectorAll("[data-page]");
-const weekGrid = document.querySelector("#week-grid");
 const weekLabel = document.querySelector("#week-label");
 const editor = document.querySelector("#block-editor");
 const form = document.querySelector("#block-form");
@@ -22,9 +22,9 @@ const formError = document.querySelector("#form-error");
 let planning = loadPlanning();
 let courses = JSON.parse(localStorage.getItem("dayblock-courses") || "[]");
 let weekStart = startOfWeek(todayInParis());
-let longPressTimer;
-let longPressBlockId;
-let isLongPressMove = false;
+let planner;
+const sheet = document.querySelector("#block-sheet");
+const isTemplate = (block) => block.repeatType === "weekly" && !block.days?.length;
 const OUTBOX_KEY = "dayblock-outbox-v1";
 const BACKUP_KEY = "dayblock-planning-backup";
 let savedPlanning = structuredClone(planning);
@@ -419,134 +419,178 @@ function renderWeek() {
   weekLabel.textContent = `${formatDate(weekStart, { day: "numeric", month: "short" })} – ${formatDate(endDate, {
     day: "numeric",
     month: "short",
-    year: "numeric",
   })}`;
-  weekGrid.replaceChildren();
-
-  for (let index = 0; index < 7; index += 1) {
-    const date = addDays(weekStart, index);
-    const dayColumn = document.createElement("section");
-    dayColumn.className = "day-column";
-    dayColumn.dataset.date = date;
-    dayColumn.addEventListener("dragover", (event) => {
-      event.preventDefault();
-      dayColumn.classList.add("drag-over");
-    });
-    dayColumn.addEventListener("dragleave", () => dayColumn.classList.remove("drag-over"));
-    dayColumn.addEventListener("drop", (event) => {
-      event.preventDefault();
-      dayColumn.classList.remove("drag-over");
-      const [blockId, sourceDate] = event.dataTransfer.getData("text/plain").split("|");
-      moveBlock(blockId, sourceDate, date);
-    });
-
-    const heading = document.createElement("header");
-    heading.className = "day-heading";
-    heading.innerHTML = `<span>${formatDate(date, { weekday: "short" })}</span><strong>${formatDate(date, { day: "numeric" })}</strong>`;
-    const addButton = document.createElement("button");
-    addButton.type = "button";
-    addButton.className = "day-add";
-    addButton.textContent = "+";
-    addButton.setAttribute("aria-label", `Ajouter un bloc le ${formatDate(date, { dateStyle: "full" })}`);
-    addButton.addEventListener("click", () => openEditor(null, date));
-    heading.append(addButton);
-    dayColumn.append(heading);
-
-    const blockList = document.createElement("div");
-    blockList.className = "day-blocks";
-    getBlocksForDate(date).forEach((block) => {
-      blockList.append(createBlockElement(block, date));
-    });
-    dayColumn.append(blockList);
-    weekGrid.append(dayColumn);
-  }
+  planner?.render();
 }
 
-function createBlockElement(block, date) {
-  const element = document.createElement("article");
-  element.className = `planning-block type-${block.type}`;
-  element.draggable = true;
-  element.dataset.blockId = block.id;
-  element.style.setProperty("--block-color", block.color);
-  element.innerHTML = `
-    <div class="planning-block-time">${escapeHtml(block.start)}–${escapeHtml(block.end)}</div>
-    <strong>${escapeHtml(block.icon)} ${escapeHtml(block.title)}</strong>
-    <span>${escapeHtml(block.category)}</span>
-  `;
-  if (block.readonly) {
-    element.draggable = false;
-    element.classList.add("readonly-block");
+function nowMinutes() {
+  return toMinutes(courseTimeInParis(new Date()));
+}
+
+function statusOf(block, date) {
+  const { status } = getCompletion(block.id, date);
+  return status === "todo" && isPassed(block, date) ? "passed" : status;
+}
+
+// Réserve : les blocs enregistrés comme modèles, puis ceux déjà utilisés dans le planning.
+function getTemplates() {
+  const seen = new Map();
+  const add = (block, saved) => {
+    const key = `${block.type}|${block.title.trim().toLowerCase()}`;
+    if (!seen.has(key)) seen.set(key, { ...block, saved });
+  };
+  planning.blocks.filter(isTemplate).forEach((block) => add(block, true));
+  planning.blocks.filter((block) => !isTemplate(block)).forEach((block) => add(block, false));
+  return [...seen.values()].sort((a, b) => a.title.localeCompare(b.title, "fr"));
+}
+
+function editScope() {
+  return document.querySelector('[name="scope"]:checked').value;
+}
+
+function findConflict(dates, start, end, ignoredId) {
+  for (const date of dates) {
+    const other = getBlocksForDate(date).find(
+      (item) => item.id !== ignoredId && toMinutes(item.start) < end && toMinutes(item.end) > start,
+    );
+    if (other) return other;
+  }
+  return null;
+}
+
+function weekDateFor(day) {
+  return addDays(weekStart, day === 0 ? 6 : day - 1);
+}
+
+function placeTemplate(template, date, start, end) {
+  const conflict = findConflict([date], start, end);
+  if (conflict) return toast(`Déjà pris par « ${conflict.title} ».`);
+  const weekly = editScope() === "series";
+  const { saved, ...fields } = template;
+  planning.blocks.push({
+    ...fields,
+    id: crypto.randomUUID(),
+    start: toTime(start),
+    end: toTime(end),
+    repeatType: weekly ? "weekly" : "date",
+    days: weekly ? [parseDate(date).getDay()] : [],
+    date: weekly ? "" : date,
+    updatedAt: new Date().toISOString(),
+  });
+  savePlanning();
+  renderAll();
+  toast(weekly ? `« ${template.title} » ajouté chaque semaine.` : `« ${template.title} » ajouté ce jour.`);
+}
+
+// Déplacement ou changement de durée depuis la grille.
+function changeBlock(shown, sourceDate, targetDate, start, end) {
+  const block = planning.blocks.find((item) => item.id === shown.id);
+  if (!block) return;
+  const moved = sourceDate !== targetDate;
+  if (!moved && start === toMinutes(shown.start) && end === toMinutes(shown.end)) return;
+  if (moved && ["done", "partial"].includes(getCompletion(block.id, sourceDate).status)) {
+    return toast("Annule la validation avant de changer cette tâche de jour.");
+  }
+  const series = block.repeatType === "weekly" && editScope() === "series";
+  const sourceDay = parseDate(sourceDate).getDay();
+  const targetDay = parseDate(targetDate).getDay();
+  const days = series ? [...new Set([...block.days.filter((day) => day !== sourceDay), targetDay])] : [];
+  const dates = series ? days.map(weekDateFor) : [targetDate];
+  const conflict = findConflict(dates, start, end, block.id);
+  if (conflict) return toast(`Déjà pris par « ${conflict.title} ».`);
+
+  const times = { start: toTime(start), end: toTime(end) };
+  const updatedAt = new Date().toISOString();
+  const previous = planning.exceptions.find((item) => item.blockId === block.id && item.date === sourceDate);
+  const others = planning.exceptions.filter((item) => item !== previous);
+
+  if (block.repeatType === "date") {
+    Object.assign(block, times, { date: targetDate, updatedAt });
+  } else if (series) {
+    Object.assign(block, times, { days, updatedAt });
+    planning.exceptions = others.filter(
+      (item) => !moved || item.blockId !== block.id || parseDate(item.date).getDay() !== sourceDay,
+    );
+  } else if (moved) {
+    planning.blocks.push({
+      ...block,
+      ...previous?.block,
+      ...times,
+      id: crypto.randomUUID(),
+      repeatType: "date",
+      date: targetDate,
+      days: [],
+      updatedAt,
+    });
+    planning.exceptions = [
+      ...others,
+      { id: previous?.id || crypto.randomUUID(), blockId: block.id, date: sourceDate, deleted: true, updatedAt },
+    ];
   } else {
-    element.addEventListener("click", (event) => {
-      if (!event.target.closest("button")) openEditor(block, date);
-    });
+    const { title, type, category, color, icon, difficulty } = shown;
+    planning.exceptions = [
+      ...others,
+      {
+        id: previous?.id || crypto.randomUUID(),
+        blockId: block.id,
+        date: sourceDate,
+        updatedAt,
+        block: { title, type, category, color, icon, difficulty, ...times },
+      },
+    ];
   }
+  savePlanning();
+  renderAll();
+}
 
-  if (block.type === "task") {
-    let completion = getCompletion(block.id, date);
-    if (completion.status === "todo" && isPassed(block, date)) {
-      completion = { ...completion, status: "passed" };
+function renderAll() {
+  renderWeek();
+  renderToday();
+  renderProgression();
+}
+
+let toastTimer;
+function toast(message) {
+  const node = document.querySelector("#toast");
+  node.textContent = message;
+  node.classList.add("is-visible");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove("is-visible"), 3500);
+}
+
+function openSheet(shown, date) {
+  const isTask = shown.type === "task";
+  const status = isTask ? statusOf(shown, date) : "";
+  const labels = { todo: "À faire", done: "Fait", partial: "Partiel", passed: "Passé" };
+  sheet.style.setProperty("--block-color", shown.color);
+  document.querySelector("#sheet-title").textContent = `${shown.icon} ${shown.title}`;
+  document.querySelector("#sheet-time").textContent =
+    `${formatDate(date, { weekday: "long", day: "numeric", month: "long" })}, ${shown.start} – ${shown.end}`;
+  document.querySelector("#sheet-meta").textContent = [shown.category, labels[status]].filter(Boolean).join(", ");
+  const actions = document.querySelector("#sheet-actions");
+  actions.replaceChildren();
+  const add = (label, className, action) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = label;
+    button.addEventListener("click", () => {
+      sheet.close();
+      action();
+    });
+    actions.append(button);
+  };
+  if (isTask) {
+    if (status === "done" || status === "partial") {
+      add("Annuler la validation", "secondary-button", () => cancelCompletion(shown.id, date));
+    } else if (canValidateTask(shown, date)) {
+      add("Fait", "primary-button", () => setCompletion(shown, date, "done"));
+      add("À moitié", "secondary-button", () => setCompletion(shown, date, "partial"));
     }
-    const actions = document.createElement("div");
-    actions.className = "task-actions";
-    const status = document.createElement("span");
-    status.className = `task-status status-${completion.status}`;
-    status.textContent = completion.status === "todo"
-      ? "À faire"
-      : completion.status === "done"
-        ? "Fait"
-        : completion.status === "partial"
-          ? "Partiel"
-          : "Passé";
-    actions.append(status);
-
-    const validateButton = document.createElement("button");
-    validateButton.type = "button";
-    validateButton.textContent = completion.status === "todo" ? "Valider" : "Annuler";
-    validateButton.addEventListener("click", () => {
-      if (completion.status === "todo") openValidation(block, date);
-      else cancelCompletion(block.id, date);
-    });
-    if (completion.status !== "passed") actions.append(validateButton);
-
-    const reportButton = document.createElement("button");
-    reportButton.type = "button";
-    reportButton.textContent = "Reporter";
-    reportButton.addEventListener("click", () => reportTask(block, date));
-    actions.append(reportButton);
-    element.append(actions);
+    add("Reporter", "secondary-button", () => reportTask(shown, date));
   }
-  element.addEventListener("dragstart", (event) => {
-    event.dataTransfer.setData("text/plain", `${block.id}|${date}`);
-  });
-  element.addEventListener("pointerdown", (event) => {
-    if (event.pointerType === "mouse") return;
-    longPressBlockId = block.id;
-    isLongPressMove = false;
-    longPressTimer = window.setTimeout(() => {
-      isLongPressMove = true;
-      element.classList.add("long-press");
-    }, 550);
-  });
-  element.addEventListener("pointermove", (event) => {
-    if (!isLongPressMove) return;
-    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".day-column");
-    document.querySelectorAll(".drag-over").forEach((item) => item.classList.remove("drag-over"));
-    target?.classList.add("drag-over");
-  });
-  element.addEventListener("pointerup", (event) => {
-    window.clearTimeout(longPressTimer);
-    if (!isLongPressMove) return;
-    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".day-column");
-    element.classList.remove("long-press");
-    document.querySelectorAll(".drag-over").forEach((item) => item.classList.remove("drag-over"));
-    if (target) moveBlock(longPressBlockId, date, target.dataset.date);
-  });
-  element.addEventListener("pointercancel", () => {
-    window.clearTimeout(longPressTimer);
-    element.classList.remove("long-press");
-  });
-  return element;
+  if (!shown.readonly) add("Modifier", "secondary-button", () => openEditor(shown, date));
+  sheet.showModal();
 }
 
 function isPassed(block, date) {
@@ -566,24 +610,6 @@ function getCompletion(blockId, date) {
     status: "todo",
     xp: 0,
   };
-}
-
-function openValidation(block, date) {
-  if (!canValidateTask(block, date)) {
-    window.alert("Cette tâche ne peut être validée qu'à partir de son heure de début jusqu'à la fin du lendemain.");
-    return;
-  }
-  const choice = window.prompt(
-    "Choisissez « fait » ou « partiel ».",
-    "fait",
-  );
-  if (!choice) return;
-  const normalized = choice.trim().toLowerCase();
-  if (normalized !== "fait" && normalized !== "partiel") {
-    window.alert("Choix invalide : saisissez fait ou partiel.");
-    return;
-  }
-  setCompletion(block, date, normalized === "fait" ? "done" : "partial");
 }
 
 function canValidateTask(block, date) {
@@ -622,6 +648,7 @@ function setCompletion(block, date, status) {
   renderToday();
   renderProgression();
   animateValidation();
+  toast(`+${xp} XP`);
 }
 
 function renderProgression() {
@@ -662,8 +689,8 @@ function renderProgression() {
     categoryContainer.innerHTML = '<p class="muted">Aucune statistique pour le moment.</p>';
   }
 
-  document.querySelector("#streak-value").textContent =
-    `${calculateStreak()} jour${calculateStreak() > 1 ? "s" : ""}`;
+  const streak = calculateStreak();
+  document.querySelector("#streak-value").textContent = `${streak} jour${streak > 1 ? "s" : ""}`;
   document.querySelector("#joker-label").textContent =
     "1 joker disponible cette semaine";
 }
@@ -766,39 +793,59 @@ function findNextTaskDate(block, date) {
 function renderToday() {
   const date = todayInParis();
   const blocks = getBlocksForDate(date);
+  const now = nowMinutes();
+  const current = blocks.find((block) => toMinutes(block.start) <= now && toMinutes(block.end) > now);
+  const next = blocks.find((block) => toMinutes(block.start) > now);
+
+  const hero = document.querySelector("#now-card");
+  hero.style.setProperty("--block-color", current?.color || "var(--accent)");
+  document.querySelector("#today-date").textContent = formatDate(date, { weekday: "long", day: "numeric", month: "long" });
+  document.querySelector("#current-block").textContent = current ? `${current.icon} ${current.title}` : "Rien de prévu";
+  document.querySelector("#current-time").textContent = current
+    ? `Encore ${durationLabel(toMinutes(current.end) - now)}, jusqu'à ${current.end}`
+    : next
+      ? `Libre pendant ${durationLabel(toMinutes(next.start) - now)}`
+      : "Ta journée est terminée.";
+  const progress = document.querySelector("#current-progress");
+  progress.hidden = !current;
+  if (current) {
+    const length = toMinutes(current.end) - toMinutes(current.start);
+    progress.firstElementChild.style.width = `${((now - toMinutes(current.start)) / length) * 100}%`;
+  }
+  document.querySelector("#next-block").textContent = next ? `Ensuite à ${next.start} : ${next.icon} ${next.title}` : "";
+  const validate = document.querySelector("#current-validate");
+  validate.hidden = !(current?.type === "task" && statusOf(current, date) === "todo");
+  validate.onclick = () => setCompletion(current, date, "done");
+
+  const tasks = blocks.filter((block) => block.type === "task");
+  const done = tasks.filter((block) => ["done", "partial"].includes(statusOf(block, date))).length;
+  document.querySelector("#today-count").textContent = tasks.length
+    ? `${done} sur ${tasks.length} ${tasks.length > 1 ? "tâches faites" : "tâche faite"}`
+    : "";
+
   const summary = document.querySelector("#today-summary");
   summary.replaceChildren();
-
   if (!blocks.length) {
-    summary.innerHTML = '<p class="muted">Aucun bloc aujourd’hui.</p>';
-  } else {
-    blocks.forEach((block) => {
-      const item = document.createElement("div");
-      item.className = "today-block";
-      item.style.setProperty("--block-color", block.color);
-      item.innerHTML = `<strong>${escapeHtml(block.start)} · ${escapeHtml(block.icon)} ${escapeHtml(block.title)}</strong><span>${escapeHtml(block.category)}</span>`;
-      summary.append(item);
-    });
+    summary.innerHTML = '<p class="muted">Aucun bloc aujourd’hui. <a href="#semaine">Remplir ma semaine</a></p>';
+    return;
   }
-
-  const now = new Intl.DateTimeFormat("fr-FR", {
-    timeZone: "Europe/Paris",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(new Date());
-  const current = blocks.find((block) => block.start <= now && block.end >= now);
-  const next = blocks.find((block) => block.start > now);
-  document.querySelector("#current-block").textContent = current
-    ? `${current.icon} ${current.title}`
-    : "Aucun bloc pour le moment";
-  document.querySelector("#next-block").textContent = next
-    ? `${next.start} · ${next.icon} ${next.title}`
-    : "À venir";
+  blocks.forEach((block) => {
+    const status = block.type === "task" ? statusOf(block, date) : "";
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `today-block type-${block.type} ${status ? `status-${status}` : ""}${toMinutes(block.end) <= now ? " is-past" : ""}${block === current ? " is-current" : ""}`;
+    item.style.setProperty("--block-color", block.color);
+    const mark = status === "done" ? "✓" : status === "partial" ? "◐" : "";
+    item.innerHTML = `<time>${escapeHtml(block.start)}<small>${escapeHtml(block.end)}</small></time><span class="today-title"><strong>${escapeHtml(block.icon)} ${escapeHtml(block.title)}</strong><small>${escapeHtml(block.category)}</small></span><span class="today-mark">${mark}</span>`;
+    item.addEventListener("click", () => openSheet(block, date));
+    summary.append(item);
+  });
 }
 
-function openEditor(block = null, date = null) {
+function openEditor(block = null, date = null, options = {}) {
+  const template = options.template || Boolean(block && isTemplate(block));
   form.reset();
+  form.dataset.template = template ? "1" : "";
   formError.textContent = "";
   document.querySelector("#block-id").value = block?.id || "";
   document.querySelector("#exception-date").value = date || "";
@@ -844,6 +891,17 @@ function openEditor(block = null, date = null) {
 
   difficultyField.hidden = typeSelect.value !== "task";
   updateRepeatVisibility();
+  repeatField.hidden = template;
+  if (template) {
+    exceptionOption.hidden = true;
+    exceptionOnly.checked = false;
+    document.querySelector("#editor-title").textContent = block ? "Modifier le bloc de réserve" : "Nouveau bloc de réserve";
+    document.querySelector("#duplicate-block").hidden = true;
+  }
+  if (options.start !== undefined) {
+    document.querySelector("#block-start").value = toTime(options.start);
+    document.querySelector("#block-end").value = toTime(options.end);
+  }
   editor.showModal();
 }
 
@@ -864,7 +922,6 @@ function setDifficultyVisibility() {
 }
 
 function submitBlock(event) {
-  event.preventEvent?.();
   event.preventDefault();
   const data = new FormData(form);
   const start = data.get("start");
@@ -876,11 +933,12 @@ function submitBlock(event) {
 
   const blockId = data.get("id");
   const exceptionDate = data.get("exceptionDate");
-  const repeatType = data.get("repeatType");
-  const days = [...document.querySelectorAll("#weekday-picker input:checked")].map(
-    (checkbox) => Number(checkbox.value),
-  );
-  if (repeatType === "weekly" && days.length === 0) {
+  const template = Boolean(form.dataset.template);
+  const repeatType = template ? "weekly" : data.get("repeatType");
+  const days = template
+    ? []
+    : [...document.querySelectorAll("#weekday-picker input:checked")].map((checkbox) => Number(checkbox.value));
+  if (!template && repeatType === "weekly" && days.length === 0) {
     formError.textContent = "Choisissez au moins un jour.";
     return;
   }
@@ -905,15 +963,14 @@ function submitBlock(event) {
     updatedAt: new Date().toISOString(),
   };
 
-  const datesToCheck =
-    repeatType === "date"
-      ? [block.date]
-      : block.days.map((day) => {
-          const date = parseDate(weekStart);
-          const difference = day === 0 ? 6 : day - 1;
-          date.setDate(date.getDate() + difference);
-          return toDateString(date);
-        });
+  const onlyThisDay = exceptionDate && blockId && document.querySelector("#exception-only").checked;
+  const datesToCheck = template
+    ? []
+    : onlyThisDay
+      ? [exceptionDate]
+      : repeatType === "date"
+        ? [block.date]
+        : block.days.map(weekDateFor);
   const conflicts = datesToCheck.flatMap((date) =>
     getBlocksForDate(date).filter(
       (existing) =>
@@ -1026,26 +1083,6 @@ function duplicateBlock() {
   planning.blocks[planning.blocks.length - 1].updatedAt = new Date().toISOString();
   savePlanning();
   closeEditor();
-  renderWeek();
-  renderToday();
-}
-
-function moveBlock(blockId, sourceDate, targetDate) {
-  const block = planning.blocks.find((item) => item.id === blockId);
-  if (!block || sourceDate === targetDate) return;
-
-  if (block.repeatType === "date") {
-    block.date = targetDate;
-  } else {
-    const sourceDay = parseDate(sourceDate).getDay();
-    const targetDay = parseDate(targetDate).getDay();
-    block.days = [...new Set([...block.days.filter((day) => day !== sourceDay), targetDay])];
-    planning.exceptions = planning.exceptions.filter(
-      (item) => item.blockId !== blockId || parseDate(item.date).getDay() !== sourceDay,
-    );
-  }
-  block.updatedAt = new Date().toISOString();
-  savePlanning();
   renderWeek();
   renderToday();
 }
@@ -1202,6 +1239,51 @@ async function registerServiceWorker() {
     console.error("Enregistrement du service worker échoué.", error);
   }
 }
+
+planner = createPlanner({
+  today: todayInParis,
+  nowMinutes,
+  weekDates: () => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)),
+  dayName: (date) => formatDate(date, { weekday: "short" }),
+  blocksFor: getBlocksForDate,
+  templates: getTemplates,
+  statusOf,
+  onOpen: openSheet,
+  onPlace: placeTemplate,
+  onChange: changeBlock,
+  onCreate: (date, start, end) => openEditor(null, date, { start, end }),
+  onEditTemplate: (template) => openEditor(template),
+});
+
+const themeSelect = document.querySelector("#theme-select");
+function applyTheme(theme) {
+  if (theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+}
+themeSelect.value = localStorage.getItem("dayblock-theme") || "system";
+applyTheme(themeSelect.value);
+themeSelect.addEventListener("change", () => {
+  localStorage.setItem("dayblock-theme", themeSelect.value);
+  applyTheme(themeSelect.value);
+});
+document.querySelector("#export-data").addEventListener("click", () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(planning, null, 2)], { type: "application/json" }));
+  link.download = `dayblock-${todayInParis()}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+document.querySelector("#new-template").addEventListener("click", () => openEditor(null, null, { template: true }));
+document.querySelector("#today-week").addEventListener("click", () => {
+  weekStart = startOfWeek(todayInParis());
+  renderWeek();
+});
+document.querySelector("#close-sheet").addEventListener("click", () => sheet.close());
+setInterval(() => {
+  if (document.visibilityState !== "visible") return;
+  renderToday();
+  renderWeek();
+}, 60000);
 
 window.addEventListener("hashchange", showPageFromHash);
 document.querySelector("#previous-week").addEventListener("click", () => {
