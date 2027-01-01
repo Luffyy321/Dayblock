@@ -35,7 +35,16 @@ const DURATIONS = [15, 30, 45, 60, 90, 120, 180, 240];
 const OUTBOX_KEY = "dayblock-outbox-v1";
 const BACKUP_KEY = "dayblock-planning-backup";
 let savedPlanning = structuredClone(planning);
-let syncChain = Promise.resolve();
+const FAVORITES_KEY = "dayblock-favorites-v1";
+const PUSH_DELAY_MS = 800;
+const PULL_MIN_GAP_MS = 15000;
+let favorites = readFavorites();
+let syncRunning = null;
+let syncWanted = false;
+let pullWanted = false;
+let pushTimer;
+let lastPull = 0;
+let currentUserId = null;
 
 function loadPlanning() {
   try {
@@ -74,7 +83,38 @@ function savePlanning() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
   if (!operations.length) return;
   writeOutbox(addOperations(readOutbox(), operations));
-  synchronize();
+  schedulePush();
+}
+
+// Regroupe les changements rapprochés en un seul envoi, en arrière-plan.
+function schedulePush() {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => synchronize(false), PUSH_DELAY_MS);
+}
+
+function readFavorites() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("dayblock-favorites-v1"));
+    if (Array.isArray(saved?.keys)) return saved;
+  } catch {
+    // Préférence illisible : on repart de zéro.
+  }
+  return { keys: [], pending: false };
+}
+
+function writeFavorites(value) {
+  favorites = value;
+  localStorage.setItem(FAVORITES_KEY, JSON.stringify(value));
+}
+
+const isFavorite = (block) => favorites.keys.includes(templateKey(block));
+
+function toggleFavorite(template) {
+  const key = templateKey(template);
+  const keys = isFavorite(template) ? favorites.keys.filter((item) => item !== key) : [...favorites.keys, key];
+  writeFavorites({ keys, pending: true });
+  renderWeek();
+  schedulePush();
 }
 
 function readOutbox() {
@@ -169,26 +209,106 @@ function rowToCompletion(row) {
   };
 }
 
-// Les synchronisations passent une par une, jamais en parallèle.
-function synchronize() {
-  syncChain = syncChain.then(runSync).catch((error) => {
-    console.error("Synchronisation échouée.", error);
-    setSyncStatus("Erreur", error.message);
-  });
-  return syncChain;
+// Une seule synchronisation à la fois ; les demandes arrivées entre-temps sont fusionnées.
+// pull = false : on envoie seulement les changements locaux, sans rien recharger.
+function synchronize(pull = true) {
+  syncWanted = true;
+  pullWanted ||= Boolean(pull);
+  syncRunning ||= (async () => {
+    while (syncWanted) {
+      const withPull = pullWanted;
+      syncWanted = false;
+      pullWanted = false;
+      try {
+        await runSync(withPull);
+      } catch (error) {
+        console.error("Synchronisation échouée.", error);
+        setSyncStatus("Erreur", error.message);
+      }
+    }
+    syncRunning = null;
+  })();
+  return syncRunning;
 }
 
-async function sendOperation(op, userId) {
-  if (op.type === "delete") {
-    return supabase.from(op.table).delete().match(op.match);
+const ROW_BUILDERS = { blocks: blockToRow, exceptions: exceptionToRow, completions: completionToRow };
+
+function sendOperations(operations, userId) {
+  const [{ table, type }] = operations;
+  if (type === "delete") {
+    const query = supabase.from(table).delete();
+    return table === "blocks"
+      ? query.in("id", operations.map((op) => op.match.id))
+      : query.match(operations[0].match);
   }
-  const toRow = { blocks: blockToRow, exceptions: exceptionToRow, completions: completionToRow }[op.table];
-  return supabase
-    .from(op.table)
-    .upsert({ ...toRow(op.item), user_id: userId }, { onConflict: op.table === "blocks" ? "id" : "block_id,date" });
+  return supabase.from(table).upsert(
+    operations.map((op) => ({ ...ROW_BUILDERS[table](op.item), user_id: userId })),
+    { onConflict: table === "blocks" ? "id" : "block_id,date" },
+  );
 }
 
-async function runSync() {
+// Envoie les changements par lots, en parallèle. Renvoie la première erreur rencontrée.
+async function pushOutbox(userId) {
+  const batches = new Map();
+  readOutbox().forEach((op, index) => {
+    // Les suppressions d'exceptions et de validations se font une par une (clé double).
+    const single = op.type === "delete" && op.table !== "blocks";
+    const name = single ? `single-${index}` : `${op.table}-${op.type}`;
+    batches.set(name, [...(batches.get(name) || []), op]);
+  });
+
+  let failure = null;
+  const acknowledge = (operations) => {
+    // Ne retirer que la version envoyée : une modification plus récente reste en attente.
+    const sent = new Set(operations.map((op) => op.stamp));
+    writeOutbox(readOutbox().filter((item) => !sent.has(item.stamp)));
+  };
+  await Promise.all(
+    [...batches.values()].map(async (operations) => {
+      const { error } = await sendOperations(operations, userId);
+      if (!error) return acknowledge(operations);
+      // Un lot refusé ne doit pas bloquer les autres changements : on réessaie un par un.
+      for (const op of operations) {
+        const result = await sendOperations([op], userId);
+        if (result.error) failure = result.error;
+        else acknowledge([op]);
+      }
+    }),
+  );
+  return failure;
+}
+
+async function pushFavorites() {
+  if (!favorites.pending) return null;
+  const { keys } = favorites;
+  const { error } = await supabase.auth.updateUser({ data: { dayblock_favorites: keys } });
+  if (!error && favorites.keys === keys) writeFavorites({ keys, pending: false });
+  return error;
+}
+
+// Empreinte de ce qui s'affiche, pour ne redessiner que si quelque chose a changé.
+function fingerprint(value) {
+  const clean = (item) =>
+    Array.isArray(item)
+      ? item.map(clean)
+      : item && typeof item === "object"
+        ? Object.fromEntries(
+            Object.keys(item)
+              .filter((key) => !["id", "updatedAt"].includes(key) && ![undefined, null, ""].includes(item[key]))
+              .sort()
+              .map((key) => [key, clean(item[key])]),
+          )
+        : item;
+  const lines = (list, key) => list.map((item) => `${key(item)}=${JSON.stringify(clean(item))}`).sort();
+  const byDay = (item) => `${item.blockId}:${item.date}`;
+  return JSON.stringify([
+    lines(value.blocks, (item) => item.id),
+    lines(value.exceptions, byDay),
+    lines(value.completions, byDay),
+  ]);
+}
+
+async function runSync(pull) {
   const {
     data: { session },
   } = await supabase.auth.getSession();
@@ -200,33 +320,36 @@ async function runSync() {
     setSyncStatus("En attente");
     return;
   }
-  setSyncStatus("Synchronisation...");
+  if (!pull && !readOutbox().length && !favorites.pending) return;
+  setSyncStatus("Envoi…");
 
   // 1. Envoyer les changements locaux.
-  let failure = null;
-  for (const op of readOutbox()) {
-    const { error } = await sendOperation(op, session.user.id);
-    if (error) {
-      failure = error;
-      continue;
-    }
-    // Ne retirer que la version envoyée : une modification plus récente reste en attente.
-    writeOutbox(readOutbox().filter((item) => item.stamp !== op.stamp));
-  }
+  let failure = await pushOutbox(session.user.id);
+  failure = (await pushFavorites()) || failure;
 
-  // 2. Récupérer l'état du serveur.
-  const results = await Promise.all(
-    ["blocks", "exceptions", "completions"].map((table) =>
-      supabase.from(table).select("*").eq("user_id", session.user.id),
+  // 2. Récupérer l'état du serveur (au démarrage, au retour sur l'app, ou à la demande).
+  if (pull) await pullServer(session.user.id);
+
+  if (failure) setSyncStatus("Erreur", failure.message);
+  else setSyncStatus("Synchronisé");
+}
+
+async function pullServer(userId) {
+  const [account, ...results] = await Promise.all([
+    supabase.auth.getUser(),
+    ...["blocks", "exceptions", "completions"].map((table) =>
+      supabase.from(table).select("*").eq("user_id", userId),
     ),
-  );
+  ]);
   const readError = results.find((result) => result.error)?.error;
   if (readError) throw readError;
   const [blocks, exceptions, completions] = results;
+  lastPull = Date.now();
 
   if (!localStorage.getItem(BACKUP_KEY)) {
     localStorage.setItem(BACKUP_KEY, JSON.stringify(planning));
   }
+  const before = fingerprint(planning) + JSON.stringify(favorites.keys);
   planning = normalizePlanning(
     applyOperations(
       {
@@ -239,13 +362,17 @@ async function runSync() {
   );
   savedPlanning = structuredClone(planning);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(planning));
-  renderWeek();
-  renderToday();
-  renderProgression();
-  seedReserve();
 
-  if (failure) setSyncStatus("Erreur", failure.message);
-  else setSyncStatus("Synchronisé");
+  const remote = account.data?.user?.user_metadata?.dayblock_favorites;
+  if (!favorites.pending && Array.isArray(remote)) writeFavorites({ keys: remote, pending: false });
+
+  if (before !== fingerprint(planning) + JSON.stringify(favorites.keys)) renderAll();
+  seedReserve();
+}
+
+// Au retour sur l'application, on évite de recharger deux fois de suite.
+function refresh() {
+  synchronize(Date.now() - lastPull > PULL_MIN_GAP_MS);
 }
 
 function setSyncStatus(text, detail = "") {
@@ -349,7 +476,9 @@ async function loadCourses(forceRefresh = false) {
     if (!response.ok) {
       throw new Error(data.error || `HTTP ${response.status}`);
     }
-    courses = data.courses || [];
+    const next = data.courses || [];
+    if (JSON.stringify(next) === JSON.stringify(courses) && !forceRefresh) return;
+    courses = next;
     localStorage.setItem("dayblock-courses", JSON.stringify(courses));
   } catch (error) {
     console.error("Chargement des cours échoué.", error);
@@ -447,7 +576,10 @@ function getTemplates() {
   planning.blocks.filter(isTemplate).forEach((block) => {
     if (!seen.has(templateKey(block))) seen.set(templateKey(block), block);
   });
-  return [...seen.values()].sort((a, b) => a.type.localeCompare(b.type) * -1 || a.title.localeCompare(b.title, "fr"));
+  return [...seen.values()].sort(
+    (a, b) =>
+      isFavorite(b) - isFavorite(a) || a.type.localeCompare(b.type) * -1 || a.title.localeCompare(b.title, "fr"),
+  );
 }
 
 function asTemplate(block) {
@@ -1137,6 +1269,11 @@ function submitBlock(event) {
     });
   } else {
     const existingIndex = planning.blocks.findIndex((item) => item.id === blockId);
+    const previous = planning.blocks[existingIndex];
+    if (template && previous && isFavorite(previous) && templateKey(previous) !== templateKey(block)) {
+      const keys = favorites.keys.map((key) => (key === templateKey(previous) ? templateKey(block) : key));
+      writeFavorites({ keys, pending: true });
+    }
     if (existingIndex >= 0) planning.blocks[existingIndex] = block;
     else planning.blocks.push(block);
     if (!template && !blockId) addToReserve(block);
@@ -1249,6 +1386,7 @@ async function initializeAuth() {
     data: { session },
   } = await supabase.auth.getSession();
   if (session) {
+    currentUserId = session.user.id;
     document.querySelector("#account-button").textContent = "Déconnexion";
     await synchronize();
   } else {
@@ -1259,13 +1397,15 @@ async function initializeAuth() {
     document.querySelector("#account-button").textContent = nextSession
       ? "Déconnexion"
       : "Connexion";
-    if (event === "SIGNED_IN") {
+    if (event === "SIGNED_IN" && nextSession.user.id !== currentUserId) {
+      currentUserId = nextSession.user.id;
       setTimeout(() => {
         synchronize();
         loadCourses();
         refreshNotificationStatus();
       }, 0);
     } else if (event === "SIGNED_OUT") {
+      currentUserId = null;
       setSyncStatus("Local");
     }
   });
@@ -1376,6 +1516,8 @@ planner = createPlanner({
   onChange: changeBlock,
   onCreate: (date, start, end) => openEditor(null, date, { start, end }),
   onEditTemplate: (template) => openEditor(template),
+  isFavorite,
+  onToggleFavorite: toggleFavorite,
 });
 
 const themeSelect = document.querySelector("#theme-select");
@@ -1407,6 +1549,7 @@ setInterval(() => {
   if (document.visibilityState !== "visible") return;
   renderToday();
   renderWeek();
+  refresh();
 }, 60000);
 
 window.addEventListener("hashchange", showPageFromHash);
@@ -1446,9 +1589,11 @@ form.querySelectorAll('[name="repeatType"]').forEach((radio) => {
   radio.addEventListener("change", updateRepeatVisibility);
 });
 form.addEventListener("submit", submitBlock);
-window.addEventListener("online", synchronize);
+window.addEventListener("online", () => synchronize());
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") synchronize();
+  if (document.visibilityState === "visible") refresh();
+  // En quittant l'app, on envoie tout de suite ce qui attend.
+  else synchronize(false);
 });
 showPageFromHash();
 supabase.auth.getSession().then(({ data }) => {
