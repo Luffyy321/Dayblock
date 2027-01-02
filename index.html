@@ -14,6 +14,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Figtree:wght@400;600;700&display=swap" />
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./arena.css" />
   </head>
   <body>
     <div class="app-shell">
@@ -36,9 +37,9 @@
             <span aria-hidden="true">▦</span>
             <span>Semaine</span>
           </a>
-          <a class="nav-item" href="#progression" data-page="progression">
-            <span aria-hidden="true">★</span>
-            <span>Progression</span>
+          <a class="nav-item" href="#arene" data-page="arene">
+            <span aria-hidden="true">⚔</span>
+            <span>Arène</span>
           </a>
           <a class="nav-item" href="#reglages" data-page="reglages">
             <span aria-hidden="true">⚙</span>
@@ -116,28 +117,8 @@
           </div>
         </section>
 
-        <section class="page" id="progression" data-title="Progression" hidden>
-          <div class="progress-grid">
-            <article class="surface-card level-card">
-              <p class="card-label">Niveau</p>
-              <div class="level-value" id="level-value">1</div>
-              <div class="xp-bar" aria-label="Progression vers le niveau suivant">
-                <span id="xp-bar-fill"></span>
-              </div>
-              <p class="muted" id="xp-label">0 / 100 XP</p>
-              <div class="pixel-character" id="pixel-character" aria-label="Personnage pixel art">▦</div>
-            </article>
-            <article class="surface-card">
-              <p class="card-label">Série</p>
-              <h2 id="streak-value">0 jour</h2>
-              <p class="muted">Jours réussis consécutifs</p>
-              <p class="muted" id="joker-label">1 joker disponible cette semaine</p>
-            </article>
-          </div>
-          <article class="surface-card category-stats">
-            <p class="card-label">Statistiques par catégorie</p>
-            <div id="category-stats"></div>
-          </article>
+        <section class="page" id="arene" data-title="Arène" hidden>
+          <div class="arena" id="arena"></div>
         </section>
 
         <section class="page" id="reglages" data-title="Réglages" hidden>
@@ -181,9 +162,9 @@
           <span aria-hidden="true">▦</span>
           <span>Semaine</span>
         </a>
-        <a class="nav-item" href="#progression" data-page="progression">
-          <span aria-hidden="true">★</span>
-          <span>Progression</span>
+        <a class="nav-item" href="#arene" data-page="arene">
+          <span aria-hidden="true">⚔</span>
+          <span>Arène</span>
         </a>
         <a class="nav-item" href="#reglages" data-page="reglages">
           <span aria-hidden="true">⚙</span>
@@ -191,6 +172,12 @@
         </a>
       </nav>
     </div>
+
+    <dialog class="battle-dialog" id="battle-dialog" aria-label="Combat">
+      <div class="battle-stage" id="battle-stage"></div>
+      <p id="battle-caption" role="status"></p>
+      <button class="primary-button" id="battle-skip" type="button">Passer</button>
+    </dialog>
 
     <dialog class="block-sheet" id="block-sheet" aria-labelledby="sheet-title">
       <div class="editor-header">
@@ -237,7 +224,7 @@
           <input id="exception-date" name="exceptionDate" type="hidden" />
 
           <div class="choices two">
-            <label><input type="radio" name="type" value="task" checked /><span>Tâche<small>à valider, donne de l'XP</small></span></label>
+            <label><input type="radio" name="type" value="task" checked /><span>Tâche<small>à valider, entraîne ton équipe</small></span></label>
             <label><input type="radio" name="type" value="moment" /><span>Moment<small>repas, pause, trajet</small></span></label>
           </div>
 
@@ -266,11 +253,22 @@
           <fieldset id="difficulty-field">
             <legend>Difficulté</legend>
             <div class="choices three">
-              <label><input type="radio" name="difficulty" value="easy" checked /><span>Facile<small>10 XP</small></span></label>
-              <label><input type="radio" name="difficulty" value="medium" /><span>Moyenne<small>20 XP</small></span></label>
-              <label><input type="radio" name="difficulty" value="hard" /><span>Difficile<small>35 XP</small></span></label>
+              <label><input type="radio" name="difficulty" value="easy" checked /><span>Facile<small>1 point</small></span></label>
+              <label><input type="radio" name="difficulty" value="medium" /><span>Moyenne<small>1 point, +1 XP</small></span></label>
+              <label><input type="radio" name="difficulty" value="hard" /><span>Difficile<small>1 point, +2 XP</small></span></label>
             </div>
           </fieldset>
+
+          <label class="field" id="training-field">Entraîne
+            <select id="block-training" name="training">
+              <option value="">Automatique, selon le titre</option>
+              <option value="vit">Vitalité</option>
+              <option value="for">Force</option>
+              <option value="agi">Agilité</option>
+              <option value="spd">Vitesse</option>
+              <option value="tec">Technique</option>
+            </select>
+          </label>
 
           <label class="field">Catégorie (facultatif)
             <input id="block-category" name="category" type="text" maxlength="40" list="category-list" />

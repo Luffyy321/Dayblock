@@ -5,6 +5,7 @@ import {
   VAPID_PUBLIC_KEY,
 } from "./supabase-config.js";
 import { GAMIFICATION } from "./gamification-config.js";
+import { createArena } from "./arena.js";
 import { createPlanner, durationLabel, toMinutes, toTime } from "./planner.js";
 import { addOperations, applyOperations, diffPlanning } from "./sync.js";
 
@@ -24,7 +25,7 @@ const PARIS_TIME = new Intl.DateTimeFormat("fr-FR", {
   hourCycle: "h23",
 });
 
-const validPages = ["aujourd-hui", "semaine", "progression", "reglages"];
+const validPages = ["aujourd-hui", "semaine", "arene", "reglages"];
 const pages = document.querySelectorAll(".page");
 const pageTitle = document.querySelector("#page-title");
 const navigationLinks = document.querySelectorAll("[data-page]");
@@ -37,6 +38,7 @@ let planning = loadPlanning();
 let courses = JSON.parse(localStorage.getItem("dayblock-courses") || "[]");
 let weekStart = startOfWeek(todayInParis());
 let planner;
+let arena;
 const sheet = document.querySelector("#block-sheet");
 const isTemplate = (block) => block.repeatType === "weekly" && !block.days?.length;
 const templateKey = (block) => `${block.type}|${block.title.trim().toLowerCase()}`;
@@ -334,7 +336,7 @@ async function runSync(pull) {
     setSyncStatus("En attente");
     return;
   }
-  if (!pull && !readOutbox().length && !favorites.pending) return;
+  if (!pull && !readOutbox().length && !favorites.pending && !arena.dirty) return;
   setSyncStatus("Envoi…");
 
   // 1. Envoyer les changements locaux.
@@ -343,6 +345,9 @@ async function runSync(pull) {
 
   // 2. Récupérer l'état du serveur (au démarrage, au retour sur l'app, ou à la demande).
   if (pull) await pullServer(session.user.id);
+  if (pull) failure = (await arena.pull(session.user.id)) || failure;
+  arena.reconcile();
+  failure = (await arena.push(session.user.id)) || failure;
 
   if (failure) setSyncStatus("Erreur", failure.message);
   else setSyncStatus("Synchronisé");
@@ -447,7 +452,8 @@ function formatDate(dateString, options) {
 }
 
 function showPage(pageId) {
-  const selectedPage = validPages.includes(pageId) ? pageId : validPages[0];
+  const wanted = pageId === "progression" ? "arene" : pageId;
+  const selectedPage = validPages.includes(wanted) ? wanted : validPages[0];
 
   pages.forEach((page) => {
     const isSelected = page.id === selectedPage;
@@ -468,7 +474,7 @@ function showPage(pageId) {
 
   if (selectedPage === "semaine") renderWeek();
   if (selectedPage === "aujourd-hui") renderToday();
-  if (selectedPage === "progression") renderProgression();
+  if (selectedPage === "arene") arena?.render();
 }
 
 async function loadCourses(forceRefresh = false) {
@@ -768,7 +774,27 @@ function changeBlock(shown, sourceDate, targetDate, start, end) {
 function renderAll() {
   renderWeek();
   renderToday();
-  renderProgression();
+  arena?.render();
+}
+
+// Les validations vues par l'arène.
+function arenaTasks() {
+  return planning.completions.map((completion) => {
+    const block = planning.blocks.find((item) => item.id === completion.blockId);
+    const shown = block && (getBlockForDate(block, completion.date) || block);
+    return {
+      key: `${completion.blockId}:${completion.date}`,
+      date: completion.date,
+      status: completion.status,
+      info: shown?.type === "task" && {
+        title: shown.title,
+        category: shown.category,
+        difficulty: shown.difficulty,
+        minutes: toMinutes(shown.end) - toMinutes(shown.start),
+        trainingKey: templateKey(shown),
+      },
+    };
+  });
 }
 
 let toastTimer;
@@ -882,53 +908,7 @@ function setCompletion(block, date, status) {
   savePlanning();
   renderWeek();
   renderToday();
-  renderProgression();
-  animateValidation();
-  toast(`+${xp} XP`);
-}
-
-function renderProgression() {
-  const completions = planning.completions.filter((completion) => completion.xp > 0);
-  const totalXp = completions.reduce((sum, completion) => sum + completion.xp, 0);
-  let level = 1;
-  let xpForLevel = 0;
-  while (totalXp >= xpForLevel + level * GAMIFICATION.levelXpMultiplier) {
-    xpForLevel += level * GAMIFICATION.levelXpMultiplier;
-    level += 1;
-  }
-  const xpInLevel = totalXp - xpForLevel;
-  const xpNeeded = level * GAMIFICATION.levelXpMultiplier;
-
-  document.querySelector("#level-value").textContent = String(level);
-  document.querySelector("#xp-label").textContent =
-    `${xpInLevel} / ${xpNeeded} XP`;
-  document.querySelector("#xp-bar-fill").style.width =
-    `${Math.min(100, (xpInLevel / xpNeeded) * 100)}%`;
-  document.querySelector("#pixel-character").textContent =
-    level >= 20 ? "◆" : level >= 10 ? "■" : level >= 5 ? "▣" : "▦";
-
-  const statsByCategory = completions.reduce((stats, completion) => {
-    const block = planning.blocks.find((item) => item.id === completion.blockId);
-    if (!block) return stats;
-    stats[block.category] = (stats[block.category] || 0) + completion.xp;
-    return stats;
-  }, {});
-  const categoryContainer = document.querySelector("#category-stats");
-  categoryContainer.replaceChildren();
-  Object.entries(statsByCategory).forEach(([category, xp]) => {
-    const row = document.createElement("div");
-    row.className = "category-stat";
-    row.innerHTML = `<strong>${escapeHtml(category)}</strong><span>${xp} XP</span>`;
-    categoryContainer.append(row);
-  });
-  if (!Object.keys(statsByCategory).length) {
-    categoryContainer.innerHTML = '<p class="muted">Aucune statistique pour le moment.</p>';
-  }
-
-  const streak = calculateStreak();
-  document.querySelector("#streak-value").textContent = `${streak} jour${streak > 1 ? "s" : ""}`;
-  document.querySelector("#joker-label").textContent =
-    "1 joker disponible cette semaine";
+  toast(arena.describe(arena.reconcile()) || "Tâche validée.");
 }
 
 function calculateStreak() {
@@ -984,13 +964,7 @@ function cancelCompletion(blockId, date) {
   savePlanning();
   renderWeek();
   renderToday();
-  renderProgression();
-}
-
-function animateValidation() {
-  const character = document.querySelector("#pixel-character");
-  character.classList.remove("celebrate");
-  requestAnimationFrame(() => character.classList.add("celebrate"));
+  arena.reconcile();
 }
 
 function reportTask(block, date) {
@@ -1142,6 +1116,7 @@ function openEditor(block = null, date = null, options = {}) {
   form.elements.type.value = type;
   form.elements.title.value = block?.title || "";
   form.elements.category.value = block?.category || "";
+  form.elements.training.value = block ? arena.getTraining(templateKey(block)) : "";
   form.elements.start.value = block?.start || (options.start !== undefined ? toTime(options.start) : "09:00");
   form.elements.end.value = block?.end || (options.end !== undefined ? toTime(options.end) : "10:00");
   form.elements.difficulty.value = block?.difficulty || "easy";
@@ -1193,7 +1168,9 @@ function updateRepeatVisibility() {
 }
 
 function setDifficultyVisibility() {
-  document.querySelector("#difficulty-field").hidden = form.elements.type.value !== "task";
+  const isTask = form.elements.type.value === "task";
+  document.querySelector("#difficulty-field").hidden = !isTask;
+  document.querySelector("#training-field").hidden = !isTask;
 }
 
 function submitBlock(event) {
@@ -1261,6 +1238,8 @@ function submitBlock(event) {
       : `Chevauchement avec ${conflicts[0].title}. Aucun créneau libre sur cette journée.`;
     return;
   }
+
+  if (block.type === "task") arena.setTraining(templateKey(block), data.get("training"));
 
   if (exceptionDate && document.querySelector("#exception-only").checked && blockId) {
     planning.exceptions = planning.exceptions.filter(
@@ -1535,6 +1514,15 @@ planner = createPlanner({
   onToggleFavorite: toggleFavorite,
 });
 
+arena = createArena({
+  supabase,
+  getTasks: arenaTasks,
+  getStreak: calculateStreak,
+  today: todayInParis,
+  toast,
+  onDirty: schedulePush,
+});
+
 const themeSelect = document.querySelector("#theme-select");
 function applyTheme(theme) {
   if (theme === "system") delete document.documentElement.dataset.theme;
@@ -1613,6 +1601,7 @@ document.addEventListener("visibilitychange", () => {
 showPageFromHash();
 supabase.auth.getSession().then(({ data }) => {
   if (data.session) return;
+  arena.ensure();
   seedReserve();
   renderAll();
 });

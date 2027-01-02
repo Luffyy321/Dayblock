@@ -1,0 +1,62 @@
+.arena { display: grid; gap: 14px; max-width: 760px; }
+.arena h2, .arena p { margin-bottom: 4px; }
+.sprite { display: inline-grid; width: 56px; height: 56px; flex: none; place-items: center; }
+.sprite svg, .sprite img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+.sprite.big { width: 96px; height: 96px; }
+.sprite.foe svg { transform: scaleX(-1); }
+.tower { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.tower > div { flex: 1; min-width: 130px; }
+.arena button:disabled { cursor: default; opacity: 0.5; }
+
+.roster { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(112px, 1fr); gap: 8px; overflow-x: auto; padding: 3px; }
+.roster-tab { display: grid; justify-items: center; align-content: start; gap: 2px; padding: 10px 6px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); line-height: 1.25; }
+.roster-tab[aria-pressed="true"] { border: 2px solid var(--accent); background: var(--accent-soft); }
+.roster-tab:disabled .sprite { filter: brightness(0) opacity(0.35); }
+.roster-tab.has-reward { box-shadow: inset 0 -5px 0 var(--accent); }
+.roster-tab small { color: var(--muted); }
+
+.fighter { display: grid; gap: 12px; }
+.fighter-title { display: flex; align-items: center; gap: 14px; }
+.stat-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin: 0; }
+.stat-list div { padding: 8px 10px; border-radius: 10px; background: var(--surface-raised); }
+.stat-list dt { color: var(--muted); font-size: 0.8rem; }
+.stat-list dd { margin: 0; font-family: var(--display); font-size: 1.4rem; font-weight: 800; }
+.gear, .fighter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chip { padding: 4px 10px; border: 1px solid var(--border); border-radius: 99px; font-size: 0.85rem; }
+
+.rarity-common { --rarity: var(--border); }
+.rarity-rare { --rarity: #2f80ed; }
+.rarity-epic { --rarity: #a34fd6; }
+.rarity-legendary { --rarity: #d99a0b; }
+.chip[class*="rarity-"] { border-color: var(--rarity); }
+.offer { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.offer h3 { grid-column: 1 / -1; }
+.reward { display: grid; gap: 4px; align-content: start; padding: 12px; border: 2px solid var(--rarity); border-radius: var(--radius-md); background: var(--surface); text-align: left; }
+.reward small { color: var(--muted); }
+
+.battle-log { display: grid; gap: 4px; }
+.log-row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; padding: 0 4px; background: none; text-align: left; }
+.log-row .won { color: #27a35a; }
+.log-row .lost { color: var(--danger); }
+
+.battle-dialog { width: min(640px, calc(100% - 20px)); padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); color: var(--text); text-align: center; }
+.battle-dialog::backdrop { background: rgba(10, 11, 18, 0.65); }
+.battle-stage { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 180px; padding: 30px 8px 12px; border-radius: var(--radius-md); background: linear-gradient(var(--surface-raised) 72%, var(--border) 72%); }
+.side { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px; }
+.allies { flex-direction: row-reverse; justify-content: flex-start; }
+.combatant { position: relative; display: grid; justify-items: center; width: 92px; transition: transform 0.15s; line-height: 1.2; }
+.combatant .sprite { width: 80px; height: 80px; }
+.combatant.pet { width: 52px; }
+.combatant.pet .sprite { width: 44px; height: 44px; }
+.combatant.down { opacity: 0.35; }
+.combatant.down .sprite { transform: rotate(90deg); }
+.allies .combatant.acting { transform: translateX(14px); }
+.enemies .combatant.acting { transform: translateX(-14px); }
+.combatant.hit .sprite { filter: brightness(1.8); }
+.life { width: 80%; height: 6px; overflow: hidden; border-radius: 99px; background: var(--border); }
+.life span { display: block; height: 100%; background: #27a35a; transition: width 0.2s; }
+.float { position: absolute; top: -18px; font-family: var(--display); }
+.float.crit { color: var(--danger); font-size: 1.35rem; }
+.float.heal { color: #27a35a; }
+#battle-caption { min-height: 3em; margin: 10px 0; }
+@media (prefers-reduced-motion: reduce) { .combatant, .life span { transition: none; } }

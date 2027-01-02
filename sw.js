@@ -1,4 +1,4 @@
-const CACHE_NAME = "dayblock-shell-v6";
+const CACHE_NAME = "dayblock-shell-v7";
 const SHELL_FILES = [
   "/",
   "/index.html",
@@ -6,6 +6,11 @@ const SHELL_FILES = [
   "/app.js",
   "/sync.js",
   "/planner.js",
+  "/arena.js",
+  "/arena-data.js",
+  "/arena-engine.js",
+  "/arena-sprites.js",
+  "/arena.css",
   "/gamification-config.js",
   "/supabase-config.js",
   "/manifest.webmanifest",
